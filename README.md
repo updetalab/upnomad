@@ -104,6 +104,14 @@ un -c devops ls                           # inspect another context without swit
 
 Features are built incrementally and validated in an isolated test environment before replacing existing production tooling.
 
+### Milestone `v0.0.1` — Minimal NAT Bootstrap (Master + Worker) *(Current)*
+Goal: prove end-to-end bootstrap on the worst-case hardware (**2x 1 GB RAM / 1 Core NAT VPS**) over custom SSH ports + Tailscale mesh + mTLS.
+- [x] Reference configurations for 1 GB NAT Master and Worker ([examples/nat-1gb/](examples/nat-1gb)).
+- [x] Built-in `crypto/x509` mTLS PKI generator (`ca.pem`, `server.pem`, and per-worker `client.pem`).
+- [x] `un master init` (custom SSH `user@host:port`, 1 GB swap, optional `--mesh tailscale`, Nomad server-only + ACL bootstrap, auto-saved context).
+- [x] `un worker add` (1 GB swap, Docker Engine, optional `--mesh tailscale`, Nomad client join outbound to Master `:4647`).
+- [x] `un context` (`create`, `use`, `current`, `ls`, `unset`, `rm`) & `un status` / `un machine ls` / `un ls` over automatic SSH tunnel.
+
 ### Milestone `v0.1` — Core Read, Auth & Context Management *(Foundations)*
 Goal: standalone Go binary working from any directory, safely reading and debugging existing clusters.
 - [ ] Go module structure (`github.com/updetalab/upnomad`, `cobra`, `hashicorp/nomad/api`, `gopkg.in/yaml.v3`).
