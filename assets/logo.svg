@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="upnomad logo">
+  <g stroke="#00CA8E" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 10 50 V 33 A 10 10 0 0 1 30 33 V 50" />
+    <path d="M 47 50 V 14" />
+    <path d="M 40 21 L 47 14 L 54 21" />
+  </g>
+</svg>

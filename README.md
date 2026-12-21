@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="upnomad logo" width="72" height="72" />
+</p>
+
 # `upnomad` (`un`) — Uncloud-Style CLI & Provisioner for HashiCorp Nomad
 
 `upnomad` (`github.com/updetalab/upnomad`, command CLI: `un`) adalah CLI tunggal berbasis Go untuk mengelola cluster **HashiCorp Nomad** dengan pengalaman pengguna (*developer experience*) ala Uncloud (`uc`): **tanpa boilerplate HCL berulang**, **auto SSH mTLS tunnel**, **context/project isolation**, **provisioner VPS bawaan**, hingga **backup & restore**.
