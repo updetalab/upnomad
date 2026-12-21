@@ -2,9 +2,9 @@
   <img src="assets/logo.svg" alt="upnomad logo" width="72" height="72" />
 </p>
 
-# `upnomad` (`un`) — Uncloud-Style CLI & Provisioner for HashiCorp Nomad
+# `upnomad` (`un`) — Operate Your Nomad Stack with Ease
 
-`upnomad` (`github.com/updetalab/upnomad`, CLI binary: `un`) is a single Go binary for operating **HashiCorp Nomad** clusters with an Uncloud-like (`uc`) developer experience: **no repetitive HCL boilerplate**, **automatic SSH mTLS tunnels**, **context/project isolation**, a **built-in VPS provisioner**, and **cluster backup & restore**.
+`upnomad` (`github.com/updetalab/upnomad`, CLI binary: `un`) is a single Go binary that wraps **HashiCorp Nomad** workflows into a clean, intuitive CLI: **no repetitive HCL boilerplate**, **automatic SSH mTLS tunnels**, **context/project isolation**, a **built-in VPS provisioner**, and **cluster backup & restore**.
 
 > **Project Status:** Currently in early planning and gradual migration from an internal Python CLI prototype into a generic, standalone Go CLI installable via `go install`.
 
@@ -182,6 +182,13 @@ github.com/updetalab/upnomad/
 ├── go.mod
 └── README.md
 ```
+
+---
+
+## Credits & References
+
+- **[HashiCorp Nomad](https://github.com/hashicorp/nomad)** — the rock-solid scheduler, orchestrator, and HTTP/mTLS API that `upnomad` builds on.
+- **[Uncloud](https://github.com/psviderski/uncloud)** ([uncloud.run](https://uncloud.run)) — key inspiration for the streamlined CLI developer experience (`ls`, `ps`, `logs`, `exec`, `machine`, `context`, and concise service deployment UX).
 
 ---
 
