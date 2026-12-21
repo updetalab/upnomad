@@ -4,44 +4,44 @@
 
 # `upnomad` (`un`) — Uncloud-Style CLI & Provisioner for HashiCorp Nomad
 
-`upnomad` (`github.com/updetalab/upnomad`, command CLI: `un`) adalah CLI tunggal berbasis Go untuk mengelola cluster **HashiCorp Nomad** dengan pengalaman pengguna (*developer experience*) ala Uncloud (`uc`): **tanpa boilerplate HCL berulang**, **auto SSH mTLS tunnel**, **context/project isolation**, **provisioner VPS bawaan**, hingga **backup & restore**.
+`upnomad` (`github.com/updetalab/upnomad`, CLI binary: `un`) is a single Go binary for operating **HashiCorp Nomad** clusters with an Uncloud-like (`uc`) developer experience: **no repetitive HCL boilerplate**, **automatic SSH mTLS tunnels**, **context/project isolation**, a **built-in VPS provisioner**, and **cluster backup & restore**.
 
-> **Status Proyek:** Dalam tahap perencanaan & migrasi bertahap dari prototype CLI Python di repo internal Updeta ke binary Go generik yang bisa dipasang lewat `go install`.
+> **Project Status:** Currently in early planning and gradual migration from an internal Python CLI prototype into a generic, standalone Go CLI installable via `go install`.
 
 ---
 
-## Mengapa `un`?
+## Why `upnomad`?
 
-Nomad sangat tangguh untuk orkestrasi container lintas VPS, tetapi penggunaan sehari-hari sering terasa verbose (harus mengelola SSH tunnel manual, env `NOMAD_ADDR`/`NOMAD_TOKEN`/`NOMAD_CACERT`, alloc ID panjang saat cek log, serta file `.hcl` panjang).
+HashiCorp Nomad is a rock-solid container orchestrator across multi-VPS setups, but day-to-day workflows can feel verbose (managing manual SSH tunnels, juggling `NOMAD_ADDR`/`NOMAD_TOKEN`/`NOMAD_CACERT` env vars, copying long allocation IDs to tail logs, and maintaining repetitive `.hcl` job files).
 
-`un` merangkum alur kerja itu menjadi perintah singkat:
+`upnomad` streamlines those workflows into ergonomic commands:
 
 ```text
 Laptop / CI (`un`)
-   ├── baca ~/.config/un/contexts.yaml (context aktif: devops, xertif, halal, dll.)
-   ├── buka SSH tunnel otomatis (bila API Nomad tidak diekspos publik)
-   └── eksekusi via Nomad HTTP API + mTLS / CLI
+   ├── reads ~/.config/un/contexts.yaml (active context: devops, app-a, prod-eu, etc.)
+   ├── opens an automatic SSH tunnel (if Nomad API is not directly reachable)
+   └── talks to Nomad HTTP API + mTLS / CLI
          ├── VPS 1 (Nomad Server + Client)
-         ├── VPS 2 (Nomad Client + Ingress Caddy)
-         └── VPS N (Multi-region via Tailscale / WireGuard mesh)
+         ├── VPS 2 (Nomad Client + Caddy Ingress)
+         └── VPS N (Multi-region over Tailscale / WireGuard mesh)
 ```
 
 ---
 
-## Getting Started (Target UX `v0.3+`)
+## Getting Started (Target UX for `v0.3+`)
 
-### 1. Instalasi
+### 1. Installation
 
 ```bash
 go install github.com/updetalab/upnomad/cmd/un@latest
 ```
 
-> Binary yang terpasang otomatis bernama `un` di `$(go env GOPATH)/bin/un`.
+> This installs the `un` binary into `$(go env GOPATH)/bin/un`.
 
-### 2a. Menghubungkan ke Cluster Nomad yang Sudah Ada
+### 2a. Connect to an Existing Nomad Cluster
 
 ```bash
-# Mode via SSH tunnel (API Nomad tetap tertutup di 127.0.0.1:4646)
+# Via automatic SSH tunnel (keeps Nomad API closed on 127.0.0.1:4646)
 un context create mycluster \
   --ssh ubuntu@203.0.113.10 \
   --ca-cert ~/.nomad/ca.pem \
@@ -49,7 +49,7 @@ un context create mycluster \
   --datacenter dc1 \
   --use
 
-# Atau mode direct HTTPS (jika Nomad API sudah bisa diakses lewat VPN/Tailscale)
+# Or direct HTTPS (when Nomad API is reachable over VPN/Tailscale)
 un context create staging \
   --address https://nomad.internal:4646 \
   --ca-cert ~/.nomad/ca.pem \
@@ -57,127 +57,127 @@ un context create staging \
   --use
 ```
 
-### 2b. Setup Cluster Baru dari Nol (Built-in SSH Provisioner)
+### 2b. Bootstrap a New Cluster from Scratch (Built-in SSH Provisioner)
 
 ```bash
-# 1. Siapkan VPS pertama (fresh Ubuntu) sebagai Nomad Server + Docker + PKI mTLS
+# 1. Provision the first VPS (fresh Ubuntu) as Nomad Server + Docker + mTLS PKI
 un cluster init root@203.0.113.10 --key ~/.ssh/id_ed25519 --mesh tailscale
 
-# 2. Tambahkan VPS kedua sebagai worker node (Nomad Client)
+# 2. Join a second VPS as a worker node (Nomad Client)
 un machine add ubuntu@203.0.113.11 --name vps-id1 --env prod --region jakarta --key ~/.ssh/id_ed25519
 ```
 
-### 3. Deploy Aplikasi Pertama
+### 3. Deploy Your First Application
 
 ```bash
 cd my-app
-un init --name web-api --port 3000        # membuat template ringkas un.yaml
-un deploy --dry-run                       # cek nomad plan tanpa mengubah cluster
-un deploy -y                              # render HCL & deploy dengan rolling update
+un init --name web-api --port 3000        # scaffold a concise un.yaml manifest
+un deploy --dry-run                       # inspect nomad job plan without mutating the cluster
+un deploy -y                              # render HCL & deploy with rolling update
 ```
 
-### 4. Operasi Harian
+### 4. Day-to-Day Operations
 
 ```bash
-un ls                                     # daftar job + replicas + node + endpoint domain
-un ps                                     # daftar container/allocation aktif
-un logs web-api -f                        # stream log tanpa cari alloc ID manual
-un exec web-api -- /bin/sh                # masuk ke container berjalan
-un scale web-api 2 -y                     # ubah jumlah replica
-un rollback web-api -y                    # kembali ke versi sebelumnya
+un ls                                     # list jobs, replicas, nodes, and domain endpoints
+un ps                                     # list running containers/allocations
+un logs web-api -f                        # stream logs without looking up alloc IDs
+un exec web-api -- /bin/sh                # run a command inside a running container
+un scale web-api 2 -y                     # scale task group replicas
+un rollback web-api -y                    # revert to the previous job version
 ```
 
-### 5. Membagi Workspace dengan `context`
+### 5. Organize Workspaces with `context`
 
 ```bash
 un context create devops --project devops --prefix ops- --env shared
 un context create app-a  --project app-a  --env prod
 un context use app-a
-un context                                # cek context yang sedang aktif sekarang
-un ls                                     # hanya tampil job milik app-a
-un -c devops ls                           # intip context devops tanpa pindah context aktif
+un context                                # inspect the currently active context
+un ls                                     # shows only jobs belonging to app-a
+un -c devops ls                           # inspect another context without switching
 ```
 
 ---
 
-## Future Release Plan (Step-by-Step: Dasar → Advance)
+## Future Release Plan (Step-by-Step: Core to Advanced)
 
-Pengembangan dilakukan bertahap dan diuji di folder lab terpisah sebelum dipakai untuk menggantikan tooling produksi.
+Features are built incrementally and validated in an isolated test environment before replacing existing production tooling.
 
-### Milestone `v0.1` — Core Read, Auth & Context Management *(Dasar)*
-Fokus: binary Go berjalan stabil dari folder mana saja, aman membaca cluster existing.
-- [ ] Struktur modul Go (`github.com/updetalab/upnomad`, `cobra`, `hashicorp/nomad/api`, `gopkg.in/yaml.v3`).
-- [ ] Manajemen context di `~/.config/un/contexts.yaml`:
+### Milestone `v0.1` — Core Read, Auth & Context Management *(Foundations)*
+Goal: standalone Go binary working from any directory, safely reading and debugging existing clusters.
+- [ ] Go module structure (`github.com/updetalab/upnomad`, `cobra`, `hashicorp/nomad/api`, `gopkg.in/yaml.v3`).
+- [ ] Context store in `~/.config/un/contexts.yaml`:
   - `un context create / use / unset / ls / rm`
   - `un context` / `un context current [--short | --json]`
-  - Dukungan global `-c / --context` dan env `UN_CONTEXT`.
-- [ ] Koneksi fleksibel per-context:
-  - Direct HTTPS endpoint (`--address`) **atau** Auto SSH tunnel sementara (tanpa port conflict & auto-cleanup).
-  - Dukungan `ca_cert`, `token`, `token_file`, `token_env`.
-- [ ] Operasi read & debug cluster:
+  - Global `-c / --context` flag and `UN_CONTEXT` environment override.
+- [ ] Flexible per-context connectivity:
+  - Direct HTTPS endpoint (`--address`) **or** automatic ephemeral SSH tunnel (ephemeral local port + clean teardown).
+  - Support for `ca_cert`, `token`, `token_file`, and `token_env`.
+- [ ] Cluster inspection & debugging commands:
   - `un ls [--project | --tag | --json]`
   - `un ps [job] [-a | --project | --tag | --json]`
   - `un inspect <job> [--json]`
   - `un logs <job> [-f | -n | --stderr | --task | --alloc]`
   - `un exec <job> [--task | --alloc] -- <cmd>`
-  - `un machine ls` (baca live nodes via Nomad API) & `un tunnel [up|status|down]`.
+  - `un machine ls` (query live nodes via Nomad API) & `un tunnel [up|status|down]`.
 
 ### Milestone `v0.2` — Declarative Deploy (`un.yaml` → Nomad)
-Fokus: menulis dan mendeploy aplikasi tanpa menyentuh HCL secara manual.
-- [ ] `un init` (membuat `un.yaml` otomatis mewarisi default context aktif).
-- [ ] Parser & validator `un.yaml` + compiler HCL standar Nomad (`meta.project`, constraint `env`/`region`/`node`, `spread`, `mesh` network, HTTP health check, rolling `update` dengan `auto_revert`).
-- [ ] `un deploy [un.yaml | job.hcl]` dengan `--render-only`, `--dry-run`, `-y`.
-- [ ] Dukungan lifecycle `prestart` task (migrasi DB sebelum container utama naik).
-- [ ] Integrasi secret opsional: `env_vars`, `env_file` (`.env`), plus plugin opsional `bws` (Bitwarden Secrets Manager).
-- [ ] Lifecycle job: `un scale`, `un restart`, `un rollback`, `un stop [--purge]`.
-- [ ] Ingress helper: `un caddy status` & `un caddy snippet`.
+Goal: describe and deploy services without hand-authoring Nomad HCL.
+- [ ] `un init` (scaffolds `un.yaml` inheriting defaults from the active context).
+- [ ] `un.yaml` schema parser/validator and Nomad HCL compiler (`meta.project`, `env`/`region`/`node` constraints, `spread`, `mesh` host network, HTTP health checks, rolling `update` with `auto_revert`).
+- [ ] `un deploy [un.yaml | job.hcl]` with `--render-only`, `--dry-run`, and `-y`.
+- [ ] `prestart` lifecycle task support (e.g., database migrations before the main app starts).
+- [ ] Pluggable runtime secrets: `env_vars`, `env_file` (`.env`), and optional `bws` (Bitwarden Secrets Manager) integration.
+- [ ] Job lifecycle commands: `un scale`, `un restart`, `un rollback`, `un stop [--purge]`.
+- [ ] Ingress helpers: `un caddy status` and `un caddy snippet`.
 
 ### Milestone `v0.3` — Built-in SSH Provisioner *(Onboarding & Setup)*
-Fokus: menambah server/VPS baru cukup dengan 1 perintah `un`, tanpa wajib menginstal Ansible/Python.
-- [ ] SSH provisioner idempoten bawaan Go (`golang.org/x/crypto/ssh`):
-  - Preflight check OS (Ubuntu/Debian), RAM, disk, akses `sudo`.
-  - Instalasi Docker Engine & firewall dasar (UFW).
-  - Integrasi mesh jaringan opsional (`--mesh tailscale` / `--mesh wireguard` / none).
-- [ ] Generator PKI mTLS Nomad bawaan Go (`crypto/x509`, tanpa dependency `openssl` CLI eksternal).
-- [ ] `un cluster init <ssh-target>` → bootstrap Nomad Server pertama + ACL bootstrap token + CA PKI + simpan context awal otomatis.
-- [ ] `un machine add <ssh-target> [--env ...] [--region ...]` → install Nomad Client + push client cert + join ke server cluster.
-- [ ] Dukungan hook eksternal opsional (`--post-script` atau `machine_hook` di context) untuk tim yang tetap ingin memasang agent tambahan (mis. monitoring Beszel/Dozzle atau custom firewall).
+Goal: provision fresh VPS nodes and bootstrap a cluster with a single `un` command, without requiring Ansible or Python.
+- [ ] Idempotent Go SSH provisioner (`golang.org/x/crypto/ssh`):
+  - Preflight checks for OS (Ubuntu/Debian), RAM, disk, and `sudo` access.
+  - Docker Engine installation and baseline UFW firewall setup.
+  - Optional mesh networking integration (`--mesh tailscale` / `--mesh wireguard` / none).
+- [ ] Built-in mTLS PKI generator using Go `crypto/x509` (no external `openssl` CLI dependency).
+- [ ] `un cluster init <ssh-target>` — bootstraps the first Nomad Server, ACL bootstrap token, and mTLS CA, then saves the initial context automatically.
+- [ ] `un machine add <ssh-target> [--env ...] [--region ...]` — installs Nomad Client, uploads client certs, and joins the cluster.
+- [ ] Optional external hook support (`--post-script` or `machine_hook` in context) for custom monitoring/security agents (e.g., Beszel, Dozzle, custom firewall rules).
 
 ### Milestone `v0.4` — Maintenance & Cluster Health
-Fokus: operasional harian yang aman saat server perlu reboot, scaling, atau audit berkala.
-- [ ] `un machine drain <node>` & `un machine ready <node>` (evakuasi container aman sebelum maintenance VPS).
-- [ ] `un machine rm <node>` (drain + deregister node dengan pengaman khusus untuk node stateful/storage).
-- [ ] `un doctor` — pemeriksaan menyeluruh satu perintah:
-  - Sisa masa berlaku sertifikat mTLS CA/server/client (`ca.pem`, `server.pem`, `client.pem`).
-  - Kesehatan quorum server & konektivitas Tailscale mesh antar-node.
-  - Penggunaan disk/memori/swap di setiap VPS + status health check `caddy-ingress`.
-- [ ] `un caddy sync` — generate & apply konfigurasi routing ingress otomatis dari service tag `host=...`.
+Goal: safe day-to-day maintenance when rebooting, draining, or auditing cluster nodes.
+- [ ] `un machine drain <node>` and `un machine ready <node>` for safe workload evacuation before server maintenance.
+- [ ] `un machine rm <node>` (drain + deregister node with explicit safeguards for stateful/storage nodes).
+- [ ] `un doctor` — one-command cluster health audit:
+  - mTLS certificate expiration checks (`ca.pem`, server, and client certs).
+  - Server quorum and cross-node mesh reachability.
+  - Per-node disk/memory/swap headroom and ingress routing health checks.
+- [ ] `un caddy sync` — automatically generate and apply ingress routes from `host=...` service tags.
 
-### Milestone `v0.5` — Backup, Restore & Production Polish *(Advance)*
-Fokus: disaster recovery, ketahanan data, dan distribusi paket lintas platform.
+### Milestone `v0.5` — Backup, Restore & Multi-Platform Release *(Advanced)*
+Goal: disaster recovery, state durability, and zero-friction cross-platform distribution.
 - [ ] `un backup`:
-  - Ambil Nomad Raft snapshot (`/v1/operator/snapshot`) yang berisi seluruh job, ACL policy, token, dan node state.
-  - Kemas snapshot + arsip terenkripsi PKI certs & `contexts.yaml`.
-  - Opsi backup persistent host volumes (tar.zst lokal atau integrasi `restic` ke S3/Garage).
+  - Capture Nomad Raft snapshots (`/v1/operator/snapshot`) containing jobs, ACL policies, tokens, and cluster state.
+  - Bundle encrypted PKI certs and `contexts.yaml`.
+  - Optional persistent host-volume backups (`tar.zst` archive or `restic` sync to S3-compatible storage).
 - [ ] `un restore <bundle>`:
-  - Pemulihan Nomad Raft snapshot & restore volume secara terpandu (dengan konfirmasi & `--dry-run`).
-- [ ] Otomatisasi rilis binary multi-OS/arch (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`) via GitHub Actions + GoReleaser, sehingga user bisa instal lewat `go install` maupun download binary langsung.
+  - Guided Raft snapshot and volume restoration with verification and `--dry-run`.
+- [ ] Automated cross-platform releases (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`) via GitHub Actions and GoReleaser for both `go install` and prebuilt binaries.
 
 ---
 
-## Struktur Modul Go (Rencana)
+## Planned Go Package Layout
 
 ```text
 github.com/updetalab/upnomad/
 ├── cmd/un/
-│   └── main.go       # entrypoint (menghasilkan binary `un`)
+│   └── main.go       # CLI entrypoint (builds the `un` binary)
 ├── internal/
-│   ├── cli/          # Perintah cobra & formatting tabel/JSON
-│   ├── config/       # ~/.config/un/contexts.yaml & parser un.yaml
+│   ├── cli/          # Cobra commands and table/JSON formatters
+│   ├── config/       # ~/.config/un/contexts.yaml and un.yaml parser
 │   ├── nomad/        # Nomad API client, HCL compiler, logs/exec/scale/revert
 │   ├── provisioner/  # Built-in SSH runner, Docker/Nomad installer, crypto/x509 PKI
-│   ├── backup/       # Raft snapshot, bundle PKI & volume backup/restore
-│   └── tunnel/       # Auto SSH port-forwarder & health detector
+│   ├── backup/       # Raft snapshot, PKI bundle, and volume backup/restore
+│   └── tunnel/       # Automatic SSH port-forwarder and reachability checks
 ├── docs/
 ├── go.mod
 └── README.md
@@ -185,6 +185,6 @@ github.com/updetalab/upnomad/
 
 ---
 
-## Lisensi
+## License
 
-Akan ditentukan sebelum rilis publik pertama (`MIT` / `Apache-2.0`).
+TBD prior to the first public release (`MIT` or `Apache-2.0`).
