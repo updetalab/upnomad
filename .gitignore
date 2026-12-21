@@ -1,0 +1,12 @@
+# Go build & test artifacts
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local env / secrets / OS junk
+.env
+.env.*
+.DS_Store
