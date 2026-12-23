@@ -56,17 +56,35 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if sshPort > 0 {
+				if parsed, pErr := config.ParseSSHTarget(args[1], 0, ""); pErr == nil && parsed.Port > 0 && parsed.Port != sshPort {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "note: --port %d overrides :%d in %q\n", sshPort, parsed.Port, args[1])
+				}
+			}
 			target, _, err := config.ResolveSSHTarget(args[1], sshPort, keyPath, activeCtx)
 			if err != nil {
 				return err
 			}
+
+			prog := newStepProgress(cmd.ErrOrStderr())
+			var opErr error
+			defer func() {
+				if opErr != nil {
+					prog.Finish(opErr)
+				}
+			}()
+
+			prog.Step(1, 2, fmt.Sprintf("Verifying SSH/sudo access on %s", target.Destination()))
 			cli := &sshx.CLI{Target: target}
 			if err := cli.EnsureAccess(cmd.Context(), copyID, func(msg string) (bool, error) {
+				prog.Finish(nil)
 				return confirmPrompt(cmd, msg)
 			}); err != nil {
+				opErr = err
 				return err
 			}
 
+			prog.Step(2, 2, fmt.Sprintf("Detecting mesh IP & saving VM alias %q", name))
 			meshIP := ""
 			if out, tsErr := cli.Run(cmd.Context(), "tailscale ip -4 2>/dev/null | head -n1 || true"); tsErr == nil {
 				ip := strings.TrimSpace(out)
@@ -88,8 +106,10 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 				Region:  region,
 				MeshIP:  meshIP,
 			}); err != nil {
+				opErr = err
 				return err
 			}
+			prog.Finish(nil)
 			_, _ = fmt.Fprintf(
 				mustOut(cmd),
 				"Registered VM %q (%s) — ready for `un master init %s`, `un worker add %s`, or `un db init-node %s`\n",
@@ -98,7 +118,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port")
+	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port (overrides :PORT in <user@host[:port]> if both are specified)")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path (defaults to active context / ~/.ssh/id_ed25519)")
 	cmd.Flags().StringVar(&role, "role", "stock", "Intended role (stock | master | worker | db)")
 	cmd.Flags().StringVar(&env, "env", "", "Optional environment label")
@@ -237,7 +257,7 @@ func newVMSSHCmd(rootOpts *rootOptions) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "Override SSH port")
+	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "Override SSH port (takes precedence over saved alias or :PORT in target)")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "Override SSH private key path")
 	return cmd
 }
