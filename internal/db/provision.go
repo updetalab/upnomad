@@ -273,8 +273,9 @@ fi`, opts.PGPort, opts.PgBouncerPort)
 	startScript := fmt.Sprintf(`set -euo pipefail
 %s
 cd %q
-sudo docker compose up -d --wait
+sudo docker compose up -d --wait postgres
 sudo docker exec -i %s psql -U %s -d postgres -v ON_ERROR_STOP=1 < %q
+sudo docker compose up -d --wait
 `,
 		ufwSnippet,
 		opts.BaseDir,

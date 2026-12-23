@@ -39,7 +39,6 @@ services:
       - "%s:%d:5432"
     volumes:
       - "%s:/var/lib/postgresql/data"
-      - "%s/init:/docker-entrypoint-initdb.d:ro"
     command:
       - postgres
       - -c
@@ -87,7 +86,6 @@ services:
 		opts.PostgresPort,
 		opts.BindIP, opts.PostgresPort,
 		opts.DataDir,
-		opts.BaseDir,
 		PostgresAdminUser,
 		opts.PgBouncerImage,
 		PgBouncerContainer,
