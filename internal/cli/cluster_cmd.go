@@ -418,7 +418,17 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 			}
 			if !keepHost {
-				_ = config.RemoveVM(nodeName)
+				if vmStore, lErr := config.LoadVMStore(); lErr == nil {
+					if vm, ok := vmStore.VMs[nodeName]; ok && vm != nil && vm.HasRole("db") {
+						vm.RemoveRole("worker")
+						vm.Context = ""
+						_ = config.SaveVMStore(vmStore)
+					} else {
+						_ = config.RemoveVM(nodeName)
+					}
+				} else {
+					_ = config.RemoveVM(nodeName)
+				}
 			}
 			if spec != nil && spec.ClusterDir != "" {
 				_ = os.RemoveAll(fmt.Sprintf("%s/pki/workers/%s", spec.ClusterDir, nodeName))
@@ -483,7 +493,7 @@ func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
 			var workers []*config.VMSpec
 			if mStore != nil {
 				for _, m := range mStore.VMs {
-					if m != nil && m.Context == spec.Name && m.Role == "worker" {
+					if m != nil && m.Context == spec.Name && m.HasRole("worker") && !m.HasRole("master") {
 						workers = append(workers, m)
 					}
 				}
@@ -514,8 +524,14 @@ func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
 			prog.Step(stepIdx, total, "Cleaning local PKI, vms.yaml & context")
 			if mStore != nil {
 				for name, m := range mStore.VMs {
-					if m != nil && m.Context == spec.Name && (m.Role == "worker" || config.IsMasterRole(m.Role)) {
-						delete(mStore.VMs, name)
+					if m != nil && m.Context == spec.Name && (m.HasRole("worker") || m.HasRole("master")) {
+						if m.HasRole("db") {
+							m.RemoveRole("master")
+							m.RemoveRole("worker")
+							m.Context = ""
+						} else {
+							delete(mStore.VMs, name)
+						}
 					}
 				}
 				_ = config.SaveVMStore(mStore)
@@ -693,7 +709,7 @@ func isMixedMasterNode(spec *config.ContextSpec, name string) bool {
 		return false
 	}
 	for _, vm := range store.VMs {
-		if vm == nil || !config.IsMasterRole(vm.Role) {
+		if vm == nil || !vm.HasRole("master") {
 			continue
 		}
 		if spec != nil && spec.Name != "" && vm.Context != "" && vm.Context != spec.Name {

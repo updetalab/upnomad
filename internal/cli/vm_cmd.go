@@ -31,7 +31,6 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		sshPort int
 		keyPath string
-		role    string
 		env     string
 		region  string
 		copyID  bool
@@ -40,14 +39,13 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "register <name> <user@host[:port]>",
 		Aliases: []string{"add"},
-		Short:   "Verify SSH/sudo access (auto-injecting .pub key if needed) and save a VM alias",
+		Short:   "Verify SSH/sudo access, auto-detect active roles (Nomad/Postgres/stock), and save a VM alias",
 		Example: strings.Trim(`
-  # Register a fresh stock VPS (for later use with master init / worker add / db init-node)
+  # Register a VPS (automatically detects stock, master, worker, and/or db roles + Tailscale IP)
   un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519
 
-  # Register an existing Master or Worker with role & metadata labels
-  un vm register master01 ubuntu@203.0.113.10:20187 -i ~/.ssh/updeta_vm --role master
-  un vm register worker-01 ubuntu@203.0.113.11:20250 -i ~/.ssh/updeta_vm --role worker --env staging --region nat-lab
+  # Register a VPS with optional environment/region labels
+  un vm register worker-01 ubuntu@203.0.113.11:20250 -i ~/.ssh/updeta_vm --env staging --region nat-lab
 
   # Auto-copy matching .pub key via SSH password if key auth is not yet installed
   un vm register worker02 ubuntu@203.0.113.12:20251 -i ~/.ssh/updeta_vm --copy-id
@@ -102,10 +100,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			detectedRole := role
-			if !cmd.Flags().Changed("role") {
-				detectedRole = probe.Role
-			}
+			roles := config.NormalizeRoles(probe.Roles)
 			if !cmd.Flags().Changed("env") && env == "" && probe.Env != "" {
 				env = probe.Env
 			}
@@ -117,20 +112,22 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			if activeCtx != nil {
 				ctxName = activeCtx.Name
 			}
-			if err := config.UpsertVM(&config.VMSpec{
+			spec := &config.VMSpec{
 				Name:    name,
 				SSH:     target,
-				Role:    detectedRole,
+				Roles:   roles,
 				Context: ctxName,
 				Env:     env,
 				Region:  region,
 				MeshIP:  meshIP,
-			}); err != nil {
+			}
+			if err := config.UpsertVM(spec); err != nil {
 				opErr = err
 				return err
 			}
 			prog.Finish(nil)
-			if detectedRole == "stock" {
+			roleSummary := spec.RoleSummary()
+			if roleSummary == "stock" {
 				_, _ = fmt.Fprintf(
 					mustOut(cmd),
 					"Registered VM %q (%s, role=stock) — ready for `un master init %s`, `un worker add %s`, or `un db init-node %s`\n",
@@ -139,8 +136,8 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			} else {
 				_, _ = fmt.Fprintf(
 					mustOut(cmd),
-					"Registered VM %q (%s, detected role=%s) in ~/.config/un/vms.yaml\n",
-					name, target.Destination(), detectedRole,
+					"Registered VM %q (%s, detected roles=%s) in ~/.config/un/vms.yaml\n",
+					name, target.Destination(), roleSummary,
 				)
 			}
 			return nil
@@ -148,7 +145,6 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port (overrides :PORT in <user@host[:port]> if both are specified)")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path (defaults to active context / ~/.ssh/id_ed25519)")
-	cmd.Flags().StringVar(&role, "role", "", "Override detected role (stock | master | master+worker | worker | db; auto-detected when omitted)")
 	cmd.Flags().StringVar(&env, "env", "", "Optional environment label")
 	cmd.Flags().StringVar(&region, "region", "", "Optional region label")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password without prompting")
@@ -174,7 +170,7 @@ func newVMLsCmd() *cobra.Command {
 				if vm == nil {
 					continue
 				}
-				if roleFilter != "" && vm.Role != roleFilter {
+				if roleFilter != "" && !vm.HasRole(roleFilter) {
 					continue
 				}
 				names = append(names, name)
@@ -202,7 +198,7 @@ func newVMLsCmd() *cobra.Command {
 				}
 				rows = append(rows, []string{
 					name,
-					valueOrDash(vm.Role),
+					vm.RoleSummary(),
 					valueOrDash(vm.Context),
 					fmt.Sprintf("%s:%s", vm.SSH.Destination(), portStr),
 					valueOrDash(vm.MeshIP),
@@ -214,7 +210,7 @@ func newVMLsCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (stock | master | master+worker | worker | db)")
+	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (stock | master | worker | db)")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
@@ -298,7 +294,7 @@ func checkVMCollision(st *config.VMStore, name string, target config.SSHTarget, 
 	if existing, ok := st.VMs[name]; ok && existing != nil {
 		return fmt.Errorf(
 			"VM alias %q is already registered (%s, role=%s, context=%s); pass `--force` to overwrite it, or choose a different alias",
-			name, formatSSHEndpoint(existing.SSH), valueOrDash(existing.Role), valueOrDash(existing.Context),
+			name, formatSSHEndpoint(existing.SSH), existing.RoleSummary(), valueOrDash(existing.Context),
 		)
 	}
 
@@ -316,7 +312,7 @@ func checkVMCollision(st *config.VMStore, name string, target config.SSHTarget, 
 		if target.Host != "" && strings.EqualFold(vm.SSH.Host, target.Host) && effectivePort(vm.SSH.Port) == effectivePort(target.Port) {
 			return fmt.Errorf(
 				"SSH endpoint %s is already registered under alias %q (role=%s, context=%s); pass `--force` to register a duplicate alias or remove it via `un vm rm %s`",
-				formatSSHEndpoint(target), otherName, valueOrDash(vm.Role), valueOrDash(vm.Context), otherName,
+				formatSSHEndpoint(target), otherName, vm.RoleSummary(), valueOrDash(vm.Context), otherName,
 			)
 		}
 		if meshIP != "" && vm.MeshIP == meshIP {
@@ -345,7 +341,7 @@ func formatSSHEndpoint(t config.SSHTarget) string {
 
 type vmProbeResult struct {
 	MeshIP string
-	Role   string
+	Roles  []string
 	Env    string
 	Region string
 }
@@ -359,7 +355,8 @@ if [ -f /etc/nomad.d/nomad.hcl ] && systemctl is-active --quiet nomad 2>/dev/nul
   cat /etc/nomad.d/nomad.hcl 2>/dev/null || true
   echo ""
   echo "---NOMAD_HCL_END---"
-elif systemctl is-active --quiet postgresql 2>/dev/null || [ -d /etc/postgresql ]; then
+fi
+if systemctl is-active --quiet postgresql 2>/dev/null || [ -d /etc/postgresql ]; then
   echo "PG_ACTIVE=1"
 fi
 `
@@ -367,13 +364,13 @@ fi
 func probeVMState(ctx context.Context, runner sshx.Runner) (vmProbeResult, error) {
 	out, err := runner.Run(ctx, vmProbeScript)
 	if err != nil && strings.TrimSpace(out) == "" {
-		return vmProbeResult{Role: "stock"}, err
+		return vmProbeResult{Roles: []string{"stock"}}, err
 	}
 	return parseVMProbeOutput(out), nil
 }
 
 func parseVMProbeOutput(out string) vmProbeResult {
-	res := vmProbeResult{Role: "stock"}
+	res := vmProbeResult{Roles: []string{"stock"}}
 	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
 
 	var (
@@ -406,23 +403,22 @@ func parseVMProbeOutput(out string) vmProbeResult {
 		}
 	}
 
+	var detected []string
 	if nomadActive {
 		srv, cli, env, reg := parseNomadHCLRole(strings.Join(hclLines, "\n"))
 		res.Env = env
 		res.Region = reg
-		switch {
-		case srv && cli:
-			res.Role = "master+worker"
-		case srv:
-			res.Role = "master"
-		case cli:
-			res.Role = "worker"
+		if srv {
+			detected = append(detected, "master")
 		}
-		return res
+		if cli {
+			detected = append(detected, "worker")
+		}
 	}
 	if pgActive {
-		res.Role = "db"
+		detected = append(detected, "db")
 	}
+	res.Roles = config.NormalizeRoles(detected)
 	return res
 }
 
@@ -548,22 +544,22 @@ func newVMSyncCmd() *cobra.Command {
 					prog.Finish(probeErr)
 					return fmt.Errorf("sync %q: %w", name, probeErr)
 				}
-				vm.Role = probe.Role
+				vm.Roles = probe.Roles
 				if probe.MeshIP != "" {
 					vm.MeshIP = probe.MeshIP
 				}
 				if probe.Env != "" {
 					vm.Env = probe.Env
-				} else if !config.IsWorkerRole(vm.Role) {
+				} else if !vm.HasRole("worker") {
 					vm.Env = ""
 				}
 				if probe.Region != "" {
 					vm.Region = probe.Region
-				} else if !config.IsWorkerRole(vm.Role) {
+				} else if !vm.HasRole("worker") {
 					vm.Region = ""
 				}
 				_, _ = fmt.Fprintf(out, "%s: role=%s mesh=%s env=%s region=%s\n",
-					name, valueOrDash(vm.Role), valueOrDash(vm.MeshIP), valueOrDash(vm.Env), valueOrDash(vm.Region))
+					name, vm.RoleSummary(), valueOrDash(vm.MeshIP), valueOrDash(vm.Env), valueOrDash(vm.Region))
 			}
 			if err := config.SaveVMStore(st); err != nil {
 				prog.Finish(err)

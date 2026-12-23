@@ -46,7 +46,7 @@ func TestParseSSHTarget(t *testing.T) {
 	if err := UpsertVM(&VMSpec{
 		Name:   "worker01",
 		SSH:    SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
-		Role:   "stock",
+		Roles:  []string{"stock"},
 		Env:    "staging",
 		Region: "eu",
 	}); err != nil {
@@ -104,5 +104,51 @@ func TestContextStoreLifecycleAndPriority(t *testing.T) {
 	active, src, err = ResolveActiveContext("all")
 	if err != nil || active != nil || src != "flag -c" {
 		t.Fatalf("expected nil context for -c all: active=%v src=%q err=%v", active, src, err)
+	}
+}
+
+func TestVMStoreLegacyMigrationAndMultiRole(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+
+	legacyYAML := `vms:
+  mix:
+    ssh:
+      user: ubuntu
+      host: 10.0.0.10
+      port: 22
+    role: master+worker
+  spare:
+    ssh:
+      user: ubuntu
+      host: 10.0.0.11
+      port: 22
+    role: stock
+`
+	path, err := VMsFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(legacyYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadVMStore()
+	if err != nil {
+		t.Fatalf("LoadVMStore: %v", err)
+	}
+	mix := st.VMs["mix"]
+	if !mix.HasRole("master") || !mix.HasRole("worker") || mix.RoleSummary() != "master,worker" {
+		t.Fatalf("expected legacy master+worker migration, got %+v", mix)
+	}
+	mix.AddRole("db")
+	if mix.RoleSummary() != "master,worker,db" {
+		t.Fatalf("expected master,worker,db, got %q", mix.RoleSummary())
+	}
+	mix.RemoveRole("worker")
+	if mix.RoleSummary() != "master,db" {
+		t.Fatalf("expected master,db after removing worker, got %q", mix.RoleSummary())
+	}
+	if st.VMs["spare"].RoleSummary() != "stock" {
+		t.Fatalf("expected stock, got %q", st.VMs["spare"].RoleSummary())
 	}
 }

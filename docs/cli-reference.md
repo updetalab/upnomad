@@ -15,8 +15,11 @@
 ## `un vm` — Raw VPS / VM Inventory & SSH Prep
 
 ```bash
-# Register a VPS alias, auto-copy .pub key if needed, and verify passwordless sudo
-un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --env staging --copy-id
+# Register a VPS alias, auto-detect active roles (stock/master/worker/db), and verify SSH/sudo
+un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --env staging
+
+# Re-probe registered VMs via SSH and sync ROLE / MESH_IP / ENV / REGION
+un vm sync [worker01]
 
 # List registered VMs (filterable by --role stock|master|worker|db)
 un vm ls

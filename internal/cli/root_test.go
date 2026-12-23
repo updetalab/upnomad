@@ -77,11 +77,11 @@ func TestCLIUnknownSubcommandAndMissingArgsDifferentiation(t *testing.T) {
 		if !strings.Contains(msg, "missing required argument(s) <user@host[:port]>") ||
 			!strings.Contains(msg, `<name>="dd"`) ||
 			!strings.Contains(msg, "flags  :") ||
-			!strings.Contains(msg, "--role") {
+			!strings.Contains(msg, "--copy-id") {
 			t.Fatalf("expected specific missing arg message with flags, got: %s", msg)
 		}
-		if strings.Contains(msg, "example: un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --copy-id") {
-			t.Fatalf("base example should not require --copy-id, got: %s", msg)
+		if strings.Contains(msg, "--role") {
+			t.Fatalf("vm register should auto-detect role instead of exposing --role override, got: %s", msg)
 		}
 	})
 
@@ -105,7 +105,7 @@ func TestCheckVMCollision(t *testing.T) {
 		VMs: map[string]*config.VMSpec{
 			"dua": {
 				Name:    "dua",
-				Role:    "stock",
+				Roles:   []string{"stock"},
 				Context: "lab",
 				SSH:     config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
 				MeshIP:  "100.107.61.39",
@@ -147,8 +147,8 @@ client {
 }
 ---NOMAD_HCL_END---`
 	m := parseVMProbeOutput(masterOut)
-	if m.Role != "master" || m.MeshIP != "100.110.126.112" {
-		t.Fatalf("expected master probe, got %+v", m)
+	if len(m.Roles) != 1 || m.Roles[0] != "master" || m.MeshIP != "100.110.126.112" {
+		t.Fatalf("expected [master] probe, got %+v", m)
 	}
 
 	workerOut := `TS_IP=100.107.61.39
@@ -166,8 +166,8 @@ client {
 }
 ---NOMAD_HCL_END---`
 	w := parseVMProbeOutput(workerOut)
-	if w.Role != "worker" || w.Env != "staging" || w.Region != "nat-lab" || w.MeshIP != "100.107.61.39" {
-		t.Fatalf("expected worker probe with metadata, got %+v", w)
+	if len(w.Roles) != 1 || w.Roles[0] != "worker" || w.Env != "staging" || w.Region != "nat-lab" || w.MeshIP != "100.107.61.39" {
+		t.Fatalf("expected [worker] probe with metadata, got %+v", w)
 	}
 
 	mixedOut := `TS_IP=100.64.0.99
@@ -186,16 +186,18 @@ client {
     memory = 384
   }
 }
----NOMAD_HCL_END---`
+---NOMAD_HCL_END---
+PG_ACTIVE=1`
 	mx := parseVMProbeOutput(mixedOut)
-	if mx.Role != "master+worker" || mx.Env != "prod" || mx.Region != "id-jkt" {
-		t.Fatalf("expected master+worker probe, got %+v", mx)
+	want := []string{"master", "worker", "db"}
+	if strings.Join(mx.Roles, ",") != strings.Join(want, ",") || mx.Env != "prod" || mx.Region != "id-jkt" {
+		t.Fatalf("expected %v probe, got %+v", want, mx)
 	}
 
-	if pg := parseVMProbeOutput("PG_ACTIVE=1\n"); pg.Role != "db" {
-		t.Fatalf("expected db probe, got %+v", pg)
+	if pg := parseVMProbeOutput("PG_ACTIVE=1\n"); strings.Join(pg.Roles, ",") != "db" {
+		t.Fatalf("expected [db] probe, got %+v", pg)
 	}
-	if stock := parseVMProbeOutput("TS_IP=100.64.0.5\n"); stock.Role != "stock" || stock.MeshIP != "100.64.0.5" {
-		t.Fatalf("expected stock probe, got %+v", stock)
+	if stock := parseVMProbeOutput("TS_IP=100.64.0.5\n"); strings.Join(stock.Roles, ",") != "stock" || stock.MeshIP != "100.64.0.5" {
+		t.Fatalf("expected [stock] probe, got %+v", stock)
 	}
 }

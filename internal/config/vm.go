@@ -11,23 +11,100 @@ import (
 
 // VMSpec stores a registered VPS SSH endpoint and metadata in ~/.config/un/vms.yaml.
 type VMSpec struct {
-	Name    string    `yaml:"-" json:"name"`
-	SSH     SSHTarget `yaml:"ssh" json:"ssh"`
-	Role    string    `yaml:"role,omitempty" json:"role,omitempty"` // stock | master | master+worker | worker | db
-	Context string    `yaml:"context,omitempty" json:"context,omitempty"`
-	Env     string    `yaml:"env,omitempty" json:"env,omitempty"`
-	Region  string    `yaml:"region,omitempty" json:"region,omitempty"`
-	MeshIP  string    `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
+	Name       string    `yaml:"-" json:"name"`
+	SSH        SSHTarget `yaml:"ssh" json:"ssh"`
+	Roles      []string  `yaml:"roles,omitempty" json:"roles,omitempty"`
+	LegacyRole string    `yaml:"role,omitempty" json:"-"`
+	Context    string    `yaml:"context,omitempty" json:"context,omitempty"`
+	Env        string    `yaml:"env,omitempty" json:"env,omitempty"`
+	Region     string    `yaml:"region,omitempty" json:"region,omitempty"`
+	MeshIP     string    `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
 }
 
-// IsMasterRole reports whether a VM role includes Nomad Server (Master) responsibilities.
-func IsMasterRole(role string) bool {
-	return role == "master" || role == "master+worker"
+var canonicalRoleOrder = []string{"master", "worker", "db"}
+
+// NormalizeRoles canonicalizes VM role tags into ordered unique roles (`master`, `worker`, `db`),
+// defaulting to `["stock"]` when no active service roles are present.
+func NormalizeRoles(in []string) []string {
+	seen := map[string]bool{}
+	for _, raw := range in {
+		for _, token := range strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool {
+			return r == ',' || r == '+' || r == ' '
+		}) {
+			switch token {
+			case "master", "worker", "db":
+				seen[token] = true
+			}
+		}
+	}
+	var out []string
+	for _, role := range canonicalRoleOrder {
+		if seen[role] {
+			out = append(out, role)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"stock"}
+	}
+	return out
 }
 
-// IsWorkerRole reports whether a VM role includes Nomad Client (Worker) scheduling.
-func IsWorkerRole(role string) bool {
-	return role == "worker" || role == "master+worker"
+// Normalize migrates legacy single `role:` YAML values into `Roles` and enforces canonical order.
+func (v *VMSpec) Normalize() {
+	if v == nil {
+		return
+	}
+	combined := append([]string{}, v.Roles...)
+	if strings.TrimSpace(v.LegacyRole) != "" {
+		combined = append(combined, v.LegacyRole)
+		v.LegacyRole = ""
+	}
+	v.Roles = NormalizeRoles(combined)
+}
+
+// HasRole reports whether the VM holds the specified role tag.
+func (v *VMSpec) HasRole(role string) bool {
+	if v == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(role))
+	for _, r := range NormalizeRoles(v.Roles) {
+		if r == want {
+			return true
+		}
+	}
+	return false
+}
+
+// AddRole merges an active service role (`master`, `worker`, `db`) into Roles.
+func (v *VMSpec) AddRole(role string) {
+	if v == nil {
+		return
+	}
+	v.Roles = NormalizeRoles(append(v.Roles, role))
+}
+
+// RemoveRole strips a service role tag, falling back to `["stock"]` when none remain.
+func (v *VMSpec) RemoveRole(role string) {
+	if v == nil {
+		return
+	}
+	drop := strings.ToLower(strings.TrimSpace(role))
+	var kept []string
+	for _, r := range NormalizeRoles(v.Roles) {
+		if r != drop && r != "stock" {
+			kept = append(kept, r)
+		}
+	}
+	v.Roles = NormalizeRoles(kept)
+}
+
+// RoleSummary formats Roles cleanly for CLI tables and messages (e.g. "master,worker" or "stock").
+func (v *VMSpec) RoleSummary() string {
+	if v == nil {
+		return "-"
+	}
+	return strings.Join(NormalizeRoles(v.Roles), ",")
 }
 
 // VMStore represents ~/.config/un/vms.yaml.
@@ -67,6 +144,7 @@ func LoadVMStore() (*VMStore, error) {
 	for name, vm := range st.VMs {
 		if vm != nil {
 			vm.Name = name
+			vm.Normalize()
 		}
 	}
 	return &st, nil
@@ -80,6 +158,11 @@ func SaveVMStore(st *VMStore) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
+	}
+	for _, vm := range st.VMs {
+		if vm != nil {
+			vm.Normalize()
+		}
 	}
 	out, err := yaml.Marshal(st)
 	if err != nil {
@@ -100,6 +183,7 @@ func UpsertVM(spec *VMSpec) error {
 	if err != nil {
 		return err
 	}
+	spec.Normalize()
 	st.VMs[spec.Name] = spec
 	return SaveVMStore(st)
 }

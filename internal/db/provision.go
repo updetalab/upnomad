@@ -307,10 +307,16 @@ sudo docker exec -i %s psql -U %s -d postgres -v ON_ERROR_STOP=1 < %q
 	if err := config.SaveDbStore(st); err != nil {
 		return nil, err
 	}
+	dbRoles := []string{"db"}
+	if existingStore, lErr := config.LoadVMStore(); lErr == nil {
+		if ex := existingStore.VMs[opts.HostName]; ex != nil {
+			dbRoles = append(dbRoles, ex.Roles...)
+		}
+	}
 	_ = config.UpsertVM(&config.VMSpec{
 		Name:   opts.HostName,
 		SSH:    opts.Target,
-		Role:   "db",
+		Roles:  dbRoles,
 		Env:    opts.Env,
 		MeshIP: bindIP,
 	})
