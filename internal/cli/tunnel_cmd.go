@@ -95,8 +95,11 @@ func newTunnelUpCmd(rootOpts *rootOptions) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if spec == nil || spec.SSH == nil || strings.TrimSpace(spec.SSH.Host) == "" {
-					return fmt.Errorf("context requires an SSH Master target for `un tunnel up nomad` (pass `-c <context>` or context name)")
+				if spec == nil {
+					return fmt.Errorf("no Nomad context active for `un tunnel up nomad`\n  Run `un master init <vm_or_ssh>` first, or pass a context name (`un context ls`)")
+				}
+				if spec.SSH == nil || strings.TrimSpace(spec.SSH.Host) == "" {
+					return fmt.Errorf("context %q has no SSH Master target configured\n  Bootstrap a Master with `un master init <vm_or_ssh> --context-name %s`, or set `--ssh` via `un context create %s --ssh user@host[:port]`", spec.Name, spec.Name, spec.Name)
 				}
 				remotePort := spec.RemotePort
 				if remotePort <= 0 {
@@ -141,7 +144,7 @@ func newTunnelUpCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVarP(&localPort, "port", "p", 0, "Local listen port (auto-picks free port from 16432/15432/14646 if omitted)")
-	cmd.Flags().BoolVar(&direct, "direct", false, "For `db`: forward directly to PostgreSQL (:5432) instead of PgBouncer (:6432)")
+	cmd.Flags().BoolVar(&direct, "direct", false, "For db: forward directly to PostgreSQL (:5432) instead of PgBouncer (:6432)")
 	cmd.Flags().StringVar(&nameFlag, "name", "", "Custom tunnel name")
 	return cmd
 }
