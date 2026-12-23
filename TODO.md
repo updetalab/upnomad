@@ -15,12 +15,8 @@ Goal: prove end-to-end bootstrap on worst-case hardware (**2x 1 GB RAM / 1 Core 
 - [x] `un db` standalone dedicated PostgreSQL VPS provisioning & lifecycle (`init-node`, `hosts`, `use`, `rm`, `ls`, `create`, `drop`, `dsn`, `psql`, `backup`, `backups`, `restore`) with Tailscale/direct bind, PgBouncer (`auth_query`), S3/`rclone` backup sync, and optional BWS (`--bws-key`).
 - [x] Validate live bootstrap & inspection on 2x 1 GB NAT VPSes (`un master init`, `un worker add`, `un status`, `un master ls`, `un worker ls`, `un machine ls`, `un vm register`).
 - [x] Validate live VM inventory & lifecycle commands (`un vm sync`, `un vm set`/`edit`, duplicate IP guard, `DO NOT EDIT` headers, `worker-<vm>` default naming, `un worker drain`/`ready`, `un worker rm` + Master safeguard, `un master enable-worker` 1 GB spec rejection, and `un cluster destroy` keeping VMs as `stock`).
-- [x] Validate live PostgreSQL host bootstrap, CRUD, & tunnel access (`un db init-node`, `hosts`, `create`, `ls`, `dsn --rotate-password`, `psql`, `un tunnel up db` + `un tunnel ls` via `sqlit`).
-- [ ] Run remaining manual live E2E tests on test VPSes:
-  - [ ] `un db backup app_stg --local-only`, `un db backups`, `un db restore`, `un db drop`, and `un tunnel rm`
-  - [ ] `un master init satu` (`master-satu`) & `un worker add dua` (`worker-dua`) + duplicate/ambiguous `--name` guard checks (`--name dua`, `--name master-satu`)
-  - [ ] `un master init --with-worker` & `un master enable-worker` / `disable-worker` full toggle on a >= 2 GB RAM VPS
-  - [ ] Optional: `--pg-version 18` live bootstrap on a clean VPS (`postgres:18-alpine` with `/var/lib/postgresql` mount)
+- [x] Validate live PostgreSQL host bootstrap, CRUD, & tunnel access (`un db init-node`, `hosts`, `create`, `ls`, `dsn --rotate-password`, `psql`, `un tunnel up db`/`nomad`, `un tunnel ls`, `un vm sync` Docker Postgres detection, and `sqlit`).
+- [x] Complete `v0.0.1` manual E2E checks on 2x 1 GB NAT VPSes (`master-satu`, `un db`, `un tunnel`, `un vm`, `un worker`, `un cluster destroy`; optional `>= 2 GB` mixed Master+Worker & `--pg-version 18` live checks deferred until higher-spec test VPS is needed).
 
 ---
 
@@ -34,6 +30,7 @@ Goal: full read-only & debugging suite from any directory.
 - [ ] `un exec <job> [--task | --alloc] -- <cmd>`
 - [x] `un tunnel [up | ls | rm]` (persistent background SSH tunnel manager for PostgreSQL hosts `:6432`/`:5432` and Nomad UI `:4646`, tracked in `~/.config/un/tunnels.yaml`).
 - [x] PostgreSQL 18 Docker volume layout support (`--pg-version 18` -> `/var/lib/postgresql`) & custom `--pg-image` override on `un db init-node`.
+- [ ] `un ui` (or Nomad UI auto-auth helper): one-time token (`?ott=`) or local authenticated reverse proxy so `un` opens the Nomad dashboard without "Not Secure" or manual token paste.
 
 ---
 
