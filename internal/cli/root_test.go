@@ -201,3 +201,35 @@ PG_ACTIVE=1`
 		t.Fatalf("expected [stock] probe, got %+v", stock)
 	}
 }
+
+func TestVMSetEnvAndRegionLabels(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+
+	if err := config.UpsertVM(&config.VMSpec{
+		Name:  "satu",
+		Roles: []string{"master"},
+		SSH:   config.SSHTarget{User: "ubuntu", Host: "38.101.58.118", Port: 20187},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := runCLIForTest("vm", "set", "satu"); err == nil {
+		t.Fatalf("expected error when no update flags are passed to `un vm set`")
+	}
+
+	out, _, err := runCLIForTest("vm", "set", "satu", "--env", "lab", "--region", "nat-lab")
+	if err != nil || !strings.Contains(out, "env=lab region=nat-lab") {
+		t.Fatalf("unexpected `un vm set` output: %q err=%v", out, err)
+	}
+
+	out, _, err = runCLIForTest("vm", "edit", "satu", "--clear-env", "--region", "de-fra")
+	if err != nil || !strings.Contains(out, "env=- region=de-fra") {
+		t.Fatalf("unexpected `un vm edit` output: %q err=%v", out, err)
+	}
+
+	out, _, err = runCLIForTest("vm", "set", "satu", "--region", "")
+	if err != nil || !strings.Contains(out, "env=- region=-") {
+		t.Fatalf("unexpected clear via empty string output: %q err=%v", out, err)
+	}
+}

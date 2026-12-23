@@ -18,6 +18,10 @@
 # Register a VPS alias, auto-detect active roles (stock/master/worker/db), and verify SSH/sudo
 un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --env staging
 
+# Add, edit, or clear ENV and REGION inventory labels on a VM
+un vm set master01 --env lab --region nat-lab
+un vm set master01 --clear-env --clear-region
+
 # Re-probe registered VMs via SSH and sync ROLE / MESH_IP / ENV / REGION
 un vm sync [worker01]
 

@@ -20,6 +20,7 @@ func newVMCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.AddCommand(
 		newVMRegisterCmd(rootOpts),
 		newVMLsCmd(),
+		newVMSetCmd(),
 		newVMSyncCmd(),
 		newVMRmCmd(),
 		newVMSSHCmd(rootOpts),
@@ -550,13 +551,9 @@ func newVMSyncCmd() *cobra.Command {
 				}
 				if probe.Env != "" {
 					vm.Env = probe.Env
-				} else if !vm.HasRole("worker") {
-					vm.Env = ""
 				}
 				if probe.Region != "" {
 					vm.Region = probe.Region
-				} else if !vm.HasRole("worker") {
-					vm.Region = ""
 				}
 				_, _ = fmt.Fprintf(out, "%s: role=%s mesh=%s env=%s region=%s\n",
 					name, vm.RoleSummary(), valueOrDash(vm.MeshIP), valueOrDash(vm.Env), valueOrDash(vm.Region))
@@ -569,4 +566,74 @@ func newVMSyncCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newVMSetCmd() *cobra.Command {
+	var (
+		env         string
+		region      string
+		clearEnv    bool
+		clearRegion bool
+	)
+	cmd := &cobra.Command{
+		Use:     "set <vm_alias>",
+		Aliases: []string{"edit"},
+		Short:   "Add, edit, or clear ENV and REGION inventory labels on a registered VM",
+		Example: strings.Trim(`
+  # Set or update ENV and REGION labels on any VM (stock, master, worker, or db)
+  un vm set satu --env lab --region nat-lab
+
+  # Clear ENV or REGION label (either --clear-* or empty string "")
+  un vm set satu --clear-env --clear-region
+  un vm set satu --env ""
+`, "\n"),
+		Args: requireExactArg("un vm set satu --env lab --region nat-lab"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			envChanged := cmd.Flags().Changed("env")
+			regionChanged := cmd.Flags().Changed("region")
+			if !envChanged && !regionChanged && !clearEnv && !clearRegion {
+				return formatArgError(
+					cmd,
+					"specify at least one label update (--env, --region, --clear-env, or --clear-region)",
+					"un vm set satu --env lab --region nat-lab",
+				)
+			}
+
+			name := strings.TrimSpace(args[0])
+			st, err := config.LoadVMStore()
+			if err != nil {
+				return err
+			}
+			vm, ok := st.VMs[name]
+			if !ok || vm == nil {
+				return fmt.Errorf("VM %q not found in ~/.config/un/vms.yaml (list with `un vm ls`)", name)
+			}
+
+			if clearEnv {
+				vm.Env = ""
+			} else if envChanged {
+				vm.Env = strings.TrimSpace(env)
+			}
+			if clearRegion {
+				vm.Region = ""
+			} else if regionChanged {
+				vm.Region = strings.TrimSpace(region)
+			}
+
+			if err := config.SaveVMStore(st); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(
+				mustOut(cmd),
+				"Updated VM %q labels: env=%s region=%s\n",
+				name, valueOrDash(vm.Env), valueOrDash(vm.Region),
+			)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&env, "env", "", "Set or clear ENV label (pass \"\" or use --clear-env to remove)")
+	cmd.Flags().StringVar(&region, "region", "", "Set or clear REGION label (pass \"\" or use --clear-region to remove)")
+	cmd.Flags().BoolVar(&clearEnv, "clear-env", false, "Remove ENV label")
+	cmd.Flags().BoolVar(&clearRegion, "clear-region", false, "Remove REGION label")
+	return cmd
 }

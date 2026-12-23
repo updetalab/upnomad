@@ -94,6 +94,15 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				onStep = prog.Step
 			}
 
+			masterEnv := ""
+			if withWorker || cmd.Flags().Changed("env") {
+				masterEnv = env
+			}
+			masterRegion := ""
+			if withWorker || cmd.Flags().Changed("region") {
+				masterRegion = region
+			}
+
 			res, err := provisioner.ProvisionMaster(cmd.Context(), &sshx.CLI{Target: target}, provisioner.MasterOptions{
 				ContextName:      ctxName,
 				NodeName:         nodeName,
@@ -106,8 +115,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				SwapMB:           swapMB,
 				NomadVersion:     nomadVersion,
 				WithWorker:       withWorker,
-				Env:              env,
-				Region:           region,
+				Env:              masterEnv,
+				Region:           masterRegion,
 				ForceSpecs:       forceSpecs,
 				DryRun:           dryRun,
 				ForcePKI:         forcePKI,
