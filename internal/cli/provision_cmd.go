@@ -59,7 +59,7 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			if !cmd.Flags().Changed("name") && savedMachine != nil && savedMachine.Name != "" {
-				nodeName = savedMachine.Name
+				nodeName = defaultNodeNameForVM("master", savedMachine.Name)
 			}
 			if strings.TrimSpace(tailscaleKey) == "" {
 				tailscaleKey = strings.TrimSpace(os.Getenv("TS_AUTHKEY"))
@@ -358,7 +358,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			if !cmd.Flags().Changed("name") && savedMachine != nil && savedMachine.Name != "" {
-				nodeName = savedMachine.Name
+				nodeName = defaultNodeNameForVM("worker", savedMachine.Name)
 			}
 			if !cmd.Flags().Changed("env") && savedMachine != nil && savedMachine.Env != "" {
 				env = savedMachine.Env
@@ -442,4 +442,13 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered nomad.hcl without touching the VPS")
 	return cmd
+}
+
+func defaultNodeNameForVM(rolePrefix, vmName string) string {
+	vmName = strings.TrimSpace(vmName)
+	prefix := rolePrefix + "-"
+	if strings.HasPrefix(strings.ToLower(vmName), prefix) {
+		return vmName
+	}
+	return prefix + vmName
 }

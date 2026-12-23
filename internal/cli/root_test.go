@@ -320,3 +320,49 @@ func TestRevertOrRemoveVM(t *testing.T) {
 		t.Fatalf("expected VM alias warning directing to worker-01, got: %v", err)
 	}
 }
+
+func TestDefaultNodeNameFromVMAlias(t *testing.T) {
+	if got := defaultNodeNameForVM("worker", "dua"); got != "worker-dua" {
+		t.Fatalf("expected worker-dua, got %q", got)
+	}
+	if got := defaultNodeNameForVM("master", "satu"); got != "master-satu" {
+		t.Fatalf("expected master-satu, got %q", got)
+	}
+	if got := defaultNodeNameForVM("worker", "worker-01"); got != "worker-01" {
+		t.Fatalf("expected worker-01 without double prefix, got %q", got)
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+	t.Setenv("UN_CONTEXT", "")
+
+	if err := config.UpsertVM(&config.VMSpec{
+		Name: "satu",
+		SSH:  config.SSHTarget{User: "ubuntu", Host: "38.101.58.118", Port: 20187},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.UpsertVM(&config.VMSpec{
+		Name: "dua",
+		SSH:  config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveStore(&config.Store{
+		Current: "lab",
+		Contexts: map[string]*config.ContextSpec{
+			"lab": {Name: "lab", Datacenter: "lab", MeshIP: "100.110.126.112"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mOut, _, err := runCLIForTest("master", "init", "satu", "--dry-run")
+	if err != nil || !strings.Contains(mOut, `name       = "master-satu"`) {
+		t.Fatalf("expected master-satu in dry-run HCL, err=%v\n%s", err, mOut)
+	}
+	wOut, _, err := runCLIForTest("worker", "add", "dua", "--dry-run")
+	if err != nil || !strings.Contains(wOut, `name       = "worker-dua"`) {
+		t.Fatalf("expected worker-dua in dry-run HCL, err=%v\n%s", err, wOut)
+	}
+}
