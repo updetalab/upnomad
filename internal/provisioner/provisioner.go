@@ -317,6 +317,9 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 	if opts.WithWorker {
 		totalSteps = 7
 	}
+	if err := validateNodeNameUnique(opts.ContextName, opts.NodeName, "master", opts.Target, opts.Force || opts.ForcePKI); err != nil {
+		return nil, err
+	}
 	if err := ensureNomadNotAlreadyProvisioned(ctx, runner, opts.Target, "master", opts.Force || opts.ForcePKI); err != nil {
 		return nil, err
 	}
@@ -547,6 +550,9 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 
 	if opts.MasterContext.ClusterDir == "" {
 		return nil, fmt.Errorf("context %q has no cluster_dir / CA key to sign worker mTLS certs", opts.MasterContext.Name)
+	}
+	if err := validateNodeNameUnique(opts.MasterContext.Name, opts.NodeName, "worker", opts.Target, opts.Force); err != nil {
+		return nil, err
 	}
 	if err := ensureNomadNotAlreadyProvisioned(ctx, runner, opts.Target, "worker", opts.Force); err != nil {
 		return nil, err
@@ -798,6 +804,50 @@ func ensureNomadNotAlreadyProvisioned(ctx context.Context, runner sshx.Runner, t
 			"Nomad is already installed/active on %s (one VM runs at most one Nomad agent); pass `--force` to re-provision/overwrite it",
 			target.Destination(),
 		)
+	}
+	return nil
+}
+
+func validateNodeNameUnique(contextName, nodeName, rolePrefix string, target config.SSHTarget, force bool) error {
+	st, err := config.LoadVMStore()
+	if err != nil || st == nil || len(st.VMs) == 0 {
+		return nil
+	}
+	selfVM := st.FindBySSHEndpoint(target.Host, target.Port, "")
+	cleanNode := strings.TrimSuffix(strings.TrimSpace(nodeName), ".global")
+
+	for _, vm := range st.VMs {
+		if vm == nil {
+			continue
+		}
+		isSelf := selfVM != nil && vm.Name == selfVM.Name
+		// Prevent creating a Nomad node name identical to a registered VM alias (e.g. `dua`).
+		if strings.EqualFold(vm.Name, cleanNode) {
+			if isSelf && force && strings.EqualFold(strings.TrimSuffix(vm.NodeName, ".global"), cleanNode) {
+				continue
+			}
+			// Backward compat: standalone auto-created VM entry (same name as NodeName and already owns that role).
+			if isSelf && strings.EqualFold(strings.TrimSuffix(vm.NodeName, ".global"), cleanNode) && (vm.HasRole("master") || vm.HasRole("worker")) {
+				continue
+			}
+			suggested := rolePrefix + "-" + vm.Name
+			if strings.HasPrefix(strings.ToLower(vm.Name), rolePrefix+"-") {
+				suggested = "node-" + vm.Name
+			}
+			return fmt.Errorf(
+				"node name %q matches VM alias %q in ~/.config/un/vms.yaml; pass `--name %s` to keep VM and Nomad node names unambiguous",
+				nodeName, vm.Name, suggested,
+			)
+		}
+		// Prevent assigning the same Nomad node name to two different VMs in the same context.
+		if !isSelf && vm.NodeName != "" && strings.EqualFold(strings.TrimSuffix(vm.NodeName, ".global"), cleanNode) {
+			if contextName == "" || vm.Context == "" || vm.Context == contextName {
+				return fmt.Errorf(
+					"Nomad node name %q is already used by VM %q (context=%s); choose a unique `--name`",
+					nodeName, vm.Name, vm.Context,
+				)
+			}
+		}
 	}
 	return nil
 }

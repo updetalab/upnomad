@@ -170,6 +170,44 @@ func TestProvisionMasterAndWorkerNATFlow(t *testing.T) {
 	if liveErr == nil || !strings.Contains(liveErr.Error(), "already installed/active") {
 		t.Fatalf("expected live SSH NOMAD_PRESENT rejection, got: %v", liveErr)
 	}
+
+	// Reject ambiguous node names colliding with VM aliases or other active Nomad machines.
+	if err := config.UpsertVM(&config.VMSpec{
+		Name:  "tiga",
+		Roles: []string{"stock"},
+		SSH:   config.SSHTarget{User: "ubuntu", Host: "103.1.2.150", Port: 22},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, aliasCollErr := ProvisionWorker(context.Background(), liveRunner, WorkerOptions{
+		MasterContext:    active,
+		NodeName:         "tiga",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.150", Port: 22},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+	})
+	if aliasCollErr == nil || !strings.Contains(aliasCollErr.Error(), "matches VM alias") {
+		t.Fatalf("expected node name vs VM alias collision error, got: %v", aliasCollErr)
+	}
+	if err := config.UpsertVM(&config.VMSpec{
+		Name:     "empat",
+		Roles:    []string{"worker"},
+		NodeName: "worker-empat",
+		Context:  active.Name,
+		SSH:      config.SSHTarget{User: "ubuntu", Host: "103.1.2.151", Port: 22},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, usedCollErr := ProvisionWorker(context.Background(), liveRunner, WorkerOptions{
+		MasterContext:    active,
+		NodeName:         "worker-empat",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.150", Port: 22},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+	})
+	if usedCollErr == nil || !strings.Contains(usedCollErr.Error(), "already used by VM") {
+		t.Fatalf("expected duplicate Nomad node name collision error, got: %v", usedCollErr)
+	}
 }
 
 func TestValidateMixedMasterSpecsAndToggle(t *testing.T) {

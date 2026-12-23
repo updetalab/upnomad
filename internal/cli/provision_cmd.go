@@ -377,6 +377,9 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			if !dryRun {
+				if err := ensureWorkerNameFreeInCluster(cmd, masterCtx, nodeName, force); err != nil {
+					return err
+				}
 				cli := &sshx.CLI{Target: target}
 				if err := cli.EnsureAccess(cmd.Context(), copyID, func(msg string) (bool, error) {
 					return confirmPrompt(cmd, msg)
@@ -451,4 +454,38 @@ func defaultNodeNameForVM(rolePrefix, vmName string) string {
 		return vmName
 	}
 	return prefix + vmName
+}
+
+func ensureWorkerNameFreeInCluster(cmd *cobra.Command, masterCtx *config.ContextSpec, nodeName string, force bool) error {
+	if force || masterCtx == nil {
+		return nil
+	}
+	cleanName := strings.TrimSuffix(strings.TrimSpace(nodeName), ".global")
+	if masterCtx.MasterNode != "" && strings.EqualFold(strings.TrimSuffix(masterCtx.MasterNode, ".global"), cleanName) {
+		return fmt.Errorf("worker node name %q collides with Master node %q; choose a unique `--name`", nodeName, masterCtx.MasterNode)
+	}
+	sess, err := tunnel.Open(cmd.Context(), masterCtx)
+	if err != nil {
+		return nil
+	}
+	defer sess.Close()
+	client, err := tunnel.NewNomadClient(sess.Address, masterCtx)
+	if err != nil {
+		return nil
+	}
+	if members, mErr := client.Agent().Members(); mErr == nil && members != nil {
+		for _, m := range members.Members {
+			if strings.EqualFold(strings.TrimSuffix(m.Name, ".global"), cleanName) {
+				return fmt.Errorf("Nomad Master %q already uses name %q in context %q; choose a unique `--name`", m.Name, nodeName, masterCtx.Name)
+			}
+		}
+	}
+	if nodes, _, nErr := client.Nodes().List(nil); nErr == nil {
+		for _, n := range nodes {
+			if strings.EqualFold(n.Name, cleanName) {
+				return fmt.Errorf("Nomad worker %q (%s) already exists in context %q; choose a unique `--name` or pass `--force` to re-provision", n.Name, n.Address, masterCtx.Name)
+			}
+		}
+	}
+	return nil
 }
