@@ -25,8 +25,8 @@ un vm set master01 --clear-env --clear-region
 # Re-probe registered VMs via SSH and sync ROLE / MESH_IP / ENV / REGION
 un vm sync [worker01]
 
-# List registered VMs (filterable by --role stock|master|worker|db)
-un vm ls
+# List registered VMs (filterable by --role stock|master|worker|db; -v shows Nomad node & SSH key)
+un vm ls [-v]
 un vm ls --role stock --json
 
 # Open an interactive SSH shell or run a one-shot command on a registered VM
@@ -63,17 +63,17 @@ un master init <user@host[:port]|vm_alias> [-i key] [--name master-01] [--datace
 un master init <target> --with-worker [--env staging] [--region default] [--force]   # colocate Worker on Master (needs >= 1800 MB RAM unless --force)
 un master enable-worker [--env staging] [--region default] [--force] [--dry-run]
 un master disable-worker [-y] [--dry-run]
-un master ls [--json]
+un master ls [-v] [--json]
 
-# Worker (Nomad client) commands
+# Worker (Nomad client) commands (accepts Nomad node name/ID or VM alias)
 un worker add <user@host[:port]|vm_alias> [--name worker-01] [--env staging] [--region nat-lab] [--dry-run]
-un worker ls [--json]
-un worker drain <node> [--deadline 2m] [-y]
-un worker ready <node>
-un worker rm <node> [--ssh ...] [-y]
+un worker ls [-v] [--json]
+un worker drain <node_or_vm> [--deadline 2m] [-y]
+un worker ready <node_or_vm>
+un worker rm <node_or_vm> [--ssh ...] [-y]
 
-# Combined view across Masters and Workers
-un machine ls [--json]
+# Combined view across Masters and Workers (-v includes SSH endpoints from vms.yaml)
+un machine ls [-v] [--json]
 ```
 
 ---

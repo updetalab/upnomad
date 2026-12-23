@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/nomad/api"
 	"github.com/updetalab/upnomad/internal/config"
 )
 
@@ -138,6 +139,7 @@ func TestParseVMProbeOutput(t *testing.T) {
 NOMAD_ACTIVE=1
 ---NOMAD_HCL_BEGIN---
 datacenter = "lab"
+name = "master01"
 server {
   enabled = true
   bootstrap_expect = 1
@@ -147,8 +149,8 @@ client {
 }
 ---NOMAD_HCL_END---`
 	m := parseVMProbeOutput(masterOut)
-	if len(m.Roles) != 1 || m.Roles[0] != "master" || m.MeshIP != "100.110.126.112" {
-		t.Fatalf("expected [master] probe, got %+v", m)
+	if len(m.Roles) != 1 || m.Roles[0] != "master" || m.MeshIP != "100.110.126.112" || m.NodeName != "master01" {
+		t.Fatalf("expected [master] probe with node_name master01, got %+v", m)
 	}
 
 	workerOut := `TS_IP=100.107.61.39
@@ -231,5 +233,34 @@ func TestVMSetEnvAndRegionLabels(t *testing.T) {
 	out, _, err = runCLIForTest("vm", "set", "satu", "--region", "")
 	if err != nil || !strings.Contains(out, "env=- region=-") {
 		t.Fatalf("unexpected clear via empty string output: %q err=%v", out, err)
+	}
+}
+
+func TestBuildMasterRowsVMAndVerbose(t *testing.T) {
+	vmStore := &config.VMStore{
+		VMs: map[string]*config.VMSpec{
+			"satu": {
+				Name:   "satu",
+				MeshIP: "100.110.126.112",
+				SSH:    config.SSHTarget{User: "ubuntu", Host: "38.101.58.118", Port: 20187},
+			},
+		},
+	}
+	members := []*api.AgentMember{
+		{
+			Name:   "master01.global",
+			Addr:   "100.110.126.112",
+			Port:   4648,
+			Status: "alive",
+			Tags:   map[string]string{"build": "2.0.7", "dc": "lab", "region": "global"},
+		},
+	}
+	compact := buildMasterRows(members, "100.110.126.112:4647", vmStore, false)
+	if len(compact) != 1 || compact[0][1] != "satu" || len(compact[0]) != 9 {
+		t.Fatalf("unexpected compact master row: %+v", compact)
+	}
+	verbose := buildMasterRows(members, "100.110.126.112:4647", vmStore, true)
+	if len(verbose) != 1 || verbose[0][1] != "satu" || verbose[0][2] != "ubuntu@38.101.58.118:20187" || len(verbose[0]) != 10 {
+		t.Fatalf("unexpected verbose master row: %+v", verbose)
 	}
 }

@@ -17,7 +17,10 @@ import (
 )
 
 func newMasterLsCmd(rootOpts *rootOptions) *cobra.Command {
-	var jsonFlag bool
+	var (
+		verbose  bool
+		jsonFlag bool
+	)
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List Nomad Master (server) members and leader status",
@@ -41,6 +44,7 @@ func newMasterLsCmd(rootOpts *rootOptions) *cobra.Command {
 				return fmt.Errorf("query server members: %w", err)
 			}
 			leader, _ := client.Status().Leader()
+			vmStore, _ := config.LoadVMStore()
 
 			members := append([]*api.AgentMember(nil), membersResp.Members...)
 			sort.Slice(members, func(i, j int) bool { return members[i].Name < members[j].Name })
@@ -56,10 +60,11 @@ func newMasterLsCmd(rootOpts *rootOptions) *cobra.Command {
 				_, _ = fmt.Fprintln(out, "No Nomad Master (server) members found.")
 				return nil
 			}
-			printTable(out, []string{"NAME", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}, buildMasterRows(members, leader))
+			printTable(out, masterHeaders(verbose), buildMasterRows(members, leader, vmStore, verbose))
 			return nil
 		},
 	}
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Include full SSH endpoint details from ~/.config/un/vms.yaml")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
@@ -74,7 +79,10 @@ func newMachineCmd(rootOpts *rootOptions) *cobra.Command {
 }
 
 func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
-	var jsonFlag bool
+	var (
+		verbose  bool
+		jsonFlag bool
+	)
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List all Nomad nodes in the cluster (Masters and Workers)",
@@ -102,6 +110,7 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("list worker nodes: %w", err)
 			}
+			vmStore, _ := config.LoadVMStore()
 
 			members := append([]*api.AgentMember(nil), membersResp.Members...)
 			sort.Slice(members, func(i, j int) bool { return members[i].Name < members[j].Name })
@@ -120,31 +129,56 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if len(members) == 0 {
 				_, _ = fmt.Fprintln(out, "No Nomad Master (server) members found.")
 			} else {
-				printTable(out, []string{"NAME", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}, buildMasterRows(members, leader))
+				printTable(out, masterHeaders(verbose), buildMasterRows(members, leader, vmStore, verbose))
 			}
 
 			_, _ = fmt.Fprintln(out, "\n=== Workers (Nomad Clients) ===")
 			if len(nodes) == 0 {
 				_, _ = fmt.Fprintln(out, "No worker (client) nodes joined yet. Join one via `un worker add <vm_or_ssh>`.")
 			} else {
-				printTable(out, []string{"ID", "NAME", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}, buildWorkerRows(client, nodes))
+				printTable(out, workerHeaders(verbose), buildWorkerRows(client, nodes, vmStore, verbose))
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Include full SSH endpoint details from ~/.config/un/vms.yaml")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
 
-func buildMasterRows(members []*api.AgentMember, leader string) [][]string {
+func masterHeaders(verbose bool) []string {
+	if verbose {
+		return []string{"NAME", "VM", "SSH", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}
+	}
+	return []string{"NAME", "VM", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}
+}
+
+func workerHeaders(verbose bool) []string {
+	if verbose {
+		return []string{"ID", "NAME", "VM", "SSH", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}
+	}
+	return []string{"ID", "NAME", "VM", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}
+}
+
+func buildMasterRows(members []*api.AgentMember, leader string, vmStore *config.VMStore, verbose bool) [][]string {
 	rows := make([][]string, 0, len(members))
 	for _, m := range members {
 		isLeader := "false"
 		if leader != "" && strings.HasPrefix(leader, m.Addr+":") {
 			isLeader = "true"
 		}
-		rows = append(rows, []string{
-			m.Name,
+		vm := vmStore.FindByNomadNode(m.Name, m.Addr)
+		vmName := "-"
+		sshEndpoint := "-"
+		if vm != nil {
+			vmName = vm.Name
+			sshEndpoint = vm.FormatEndpoint()
+		}
+		row := []string{m.Name, vmName}
+		if verbose {
+			row = append(row, sshEndpoint)
+		}
+		row = append(row,
 			m.Addr,
 			strconv.Itoa(int(m.Port)),
 			m.Status,
@@ -152,12 +186,13 @@ func buildMasterRows(members []*api.AgentMember, leader string) [][]string {
 			valueOrDash(m.Tags["build"]),
 			valueOrDash(m.Tags["dc"]),
 			valueOrDash(m.Tags["region"]),
-		})
+		)
+		rows = append(rows, row)
 	}
 	return rows
 }
 
-func buildWorkerRows(client *api.Client, nodes []*api.NodeListStub) [][]string {
+func buildWorkerRows(client *api.Client, nodes []*api.NodeListStub, vmStore *config.VMStore, verbose bool) [][]string {
 	rows := make([][]string, 0, len(nodes))
 	for _, n := range nodes {
 		envVal, regVal := "", ""
@@ -165,22 +200,35 @@ func buildWorkerRows(client *api.Client, nodes []*api.NodeListStub) [][]string {
 			envVal = full.Meta["env"]
 			regVal = full.Meta["region"]
 		}
-		rows = append(rows, []string{
-			shortID(n.ID),
-			n.Name,
+		vm := vmStore.FindByNomadNode(n.Name, n.Address)
+		vmName := "-"
+		sshEndpoint := "-"
+		if vm != nil {
+			vmName = vm.Name
+			sshEndpoint = vm.FormatEndpoint()
+		}
+		row := []string{shortID(n.ID), n.Name, vmName}
+		if verbose {
+			row = append(row, sshEndpoint)
+		}
+		row = append(row,
 			n.Datacenter,
 			n.Status,
 			n.SchedulingEligibility,
 			valueOrDash(envVal),
 			valueOrDash(regVal),
 			valueOrDash(n.Address),
-		})
+		)
+		rows = append(rows, row)
 	}
 	return rows
 }
 
 func newWorkerLsCmd(rootOpts *rootOptions) *cobra.Command {
-	var jsonFlag bool
+	var (
+		verbose  bool
+		jsonFlag bool
+	)
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List live Nomad worker (client) nodes",
@@ -203,6 +251,7 @@ func newWorkerLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("list worker nodes: %w", err)
 			}
+			vmStore, _ := config.LoadVMStore()
 			sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 
 			out := mustOut(cmd)
@@ -213,10 +262,11 @@ func newWorkerLsCmd(rootOpts *rootOptions) *cobra.Command {
 				_, _ = fmt.Fprintln(out, "No worker (client) nodes joined yet. Join one via `un worker add <vm_or_ssh>`.")
 				return nil
 			}
-			printTable(out, []string{"ID", "NAME", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}, buildWorkerRows(client, nodes))
+			printTable(out, workerHeaders(verbose), buildWorkerRows(client, nodes, vmStore, verbose))
 			return nil
 		},
 	}
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Include full SSH endpoint details from ~/.config/un/vms.yaml")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
@@ -228,7 +278,7 @@ func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 		yes          bool
 	)
 	cmd := &cobra.Command{
-		Use:   "drain <node_name_or_id>",
+		Use:   "drain <node_or_vm>",
 		Short: "Drain allocations off a Nomad worker node before maintenance or removal",
 		Args:  requireExactArg("un worker drain worker-01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -245,7 +295,8 @@ func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			node, err := provisioner.LookupNode(client, args[0])
+			vmStore, _ := config.LoadVMStore()
+			node, _, err := resolveWorkerTarget(client, vmStore, args[0])
 			if err != nil {
 				return err
 			}
@@ -274,7 +325,7 @@ func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 
 func newWorkerReadyCmd(rootOpts *rootOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "ready <node_name_or_id>",
+		Use:   "ready <node_or_vm>",
 		Short: "Disable drain and re-enable scheduling on a Nomad worker node",
 		Args:  requireExactArg("un worker ready worker-01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -291,7 +342,8 @@ func newWorkerReadyCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			node, err := provisioner.LookupNode(client, args[0])
+			vmStore, _ := config.LoadVMStore()
+			node, _, err := resolveWorkerTarget(client, vmStore, args[0])
 			if err != nil {
 				return err
 			}
@@ -316,7 +368,7 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 		yes             bool
 	)
 	cmd := &cobra.Command{
-		Use:     "rm <node_name_or_id>",
+		Use:     "rm <node_or_vm>",
 		Aliases: []string{"remove"},
 		Short:   "Drain, uninstall Nomad on the VPS, and purge a worker node from Master",
 		Args:    requireExactArg("un worker rm worker-01 -y"),
@@ -326,6 +378,7 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			vmStore, _ := config.LoadVMStore()
 			if isMixedMasterNode(spec, targetName) {
 				return fmt.Errorf("%q is a Nomad Master node; use `un master disable-worker` to remove worker scheduling instead of `un worker rm`", targetName)
 			}
@@ -350,13 +403,16 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			node, lookupErr := provisioner.LookupNode(client, targetName)
+			node, matchedVM, lookupErr := resolveWorkerTarget(client, vmStore, targetName)
 			if lookupErr != nil && !force {
 				return lookupErr
 			}
 
 			nodeName := targetName
 			nodeAddr := ""
+			if matchedVM != nil && matchedVM.HasRole("master") {
+				return fmt.Errorf("%q (VM %q) is a Nomad Master node; use `un master disable-worker` to remove worker scheduling instead of `un worker rm`", targetName, matchedVM.Name)
+			}
 			if node != nil {
 				nodeName = node.Name
 				nodeAddr = node.Address
@@ -388,6 +444,10 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 					if t, _, tErr := config.ResolveSSHTarget(sshRaw, sshPort, keyPath, spec); tErr == nil {
 						sshTarget, haveSSH = t, true
 					}
+				} else if matchedVM != nil {
+					if t, _, tErr := config.ResolveSSHTarget(matchedVM.Name, sshPort, keyPath, spec); tErr == nil {
+						sshTarget, haveSSH = t, true
+					}
 				} else if t, saved, tErr := config.ResolveSSHTarget(nodeName, sshPort, keyPath, spec); tErr == nil && saved != nil {
 					sshTarget, haveSSH = t, true
 				} else if nodeAddr != "" && spec != nil && spec.SSH != nil {
@@ -402,7 +462,7 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 
 				if !haveSSH {
 					if !force {
-						opErr = fmt.Errorf("SSH target for %q unknown; pass `--ssh user@host[:port]` or `--keep-nomad`", nodeName)
+						opErr = fmt.Errorf("SSH target for %q unknown; register the VM via `un vm register` or pass `--ssh <vm_alias|user@host[:port]>` or `--keep-nomad`", nodeName)
 						return opErr
 					}
 				} else if err := provisioner.TeardownNode(cmd.Context(), &sshx.CLI{Target: sshTarget}, logoutTailscale); err != nil && !force {
@@ -417,18 +477,27 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 					_ = client.System().GarbageCollect()
 				}
 			}
-			if !keepHost {
-				if vmStore, lErr := config.LoadVMStore(); lErr == nil {
-					if vm, ok := vmStore.VMs[nodeName]; ok && vm != nil && vm.HasRole("db") {
+			vmKey := nodeName
+			if matchedVM != nil {
+				vmKey = matchedVM.Name
+			}
+			if vmStore != nil {
+				if vm, ok := vmStore.VMs[vmKey]; ok && vm != nil {
+					if keepHost || vm.HasRole("db") {
 						vm.RemoveRole("worker")
-						vm.Context = ""
+						vm.NodeName = ""
+						if !vm.HasRole("master") {
+							vm.Context = ""
+							vm.Env = ""
+							vm.Region = ""
+						}
 						_ = config.SaveVMStore(vmStore)
 					} else {
-						_ = config.RemoveVM(nodeName)
+						_ = config.RemoveVM(vmKey)
 					}
-				} else {
-					_ = config.RemoveVM(nodeName)
 				}
+			} else if !keepHost {
+				_ = config.RemoveVM(vmKey)
 			}
 			if spec != nil && spec.ClusterDir != "" {
 				_ = os.RemoveAll(fmt.Sprintf("%s/pki/workers/%s", spec.ClusterDir, nodeName))
@@ -715,9 +784,39 @@ func isMixedMasterNode(spec *config.ContextSpec, name string) bool {
 		if spec != nil && spec.Name != "" && vm.Context != "" && vm.Context != spec.Name {
 			continue
 		}
-		if strings.EqualFold(vm.Name, name) {
+		if strings.EqualFold(vm.Name, name) || (vm.NodeName != "" && strings.EqualFold(strings.TrimSuffix(vm.NodeName, ".global"), strings.TrimSuffix(name, ".global"))) {
 			return true
 		}
 	}
 	return false
+}
+
+func resolveWorkerTarget(client *api.Client, vmStore *config.VMStore, raw string) (*api.NodeListStub, *config.VMSpec, error) {
+	target := strings.TrimSpace(raw)
+	node, err := provisioner.LookupNode(client, target)
+	if err == nil {
+		var vm *config.VMSpec
+		if vmStore != nil {
+			vm = vmStore.FindByNomadNode(node.Name, node.Address)
+		}
+		return node, vm, nil
+	}
+	if vmStore != nil {
+		if vm := vmStore.VMs[target]; vm != nil {
+			if vm.NodeName != "" {
+				if n, nErr := provisioner.LookupNode(client, vm.NodeName); nErr == nil {
+					return n, vm, nil
+				}
+			}
+			if nodes, _, lErr := client.Nodes().List(nil); lErr == nil {
+				for _, n := range nodes {
+					if (vm.MeshIP != "" && n.Address == vm.MeshIP) || (vm.SSH.Host != "" && n.Address == vm.SSH.Host) {
+						return n, vm, nil
+					}
+				}
+			}
+			return nil, vm, err
+		}
+	}
+	return nil, nil, err
 }

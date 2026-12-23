@@ -114,13 +114,14 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 				ctxName = activeCtx.Name
 			}
 			spec := &config.VMSpec{
-				Name:    name,
-				SSH:     target,
-				Roles:   roles,
-				Context: ctxName,
-				Env:     env,
-				Region:  region,
-				MeshIP:  meshIP,
+				Name:     name,
+				SSH:      target,
+				Roles:    roles,
+				NodeName: probe.NodeName,
+				Context:  ctxName,
+				Env:      env,
+				Region:   region,
+				MeshIP:   meshIP,
 			}
 			if err := config.UpsertVM(spec); err != nil {
 				opErr = err
@@ -156,6 +157,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 func newVMLsCmd() *cobra.Command {
 	var (
 		roleFilter string
+		verbose    bool
 		jsonFlag   bool
 	)
 	cmd := &cobra.Command{
@@ -197,7 +199,7 @@ func newVMLsCmd() *cobra.Command {
 				if vm.SSH.Port > 0 {
 					portStr = strconv.Itoa(vm.SSH.Port)
 				}
-				rows = append(rows, []string{
+				row := []string{
 					name,
 					vm.RoleSummary(),
 					valueOrDash(vm.Context),
@@ -205,13 +207,22 @@ func newVMLsCmd() *cobra.Command {
 					valueOrDash(vm.MeshIP),
 					valueOrDash(vm.Env),
 					valueOrDash(vm.Region),
-				})
+				}
+				if verbose {
+					row = append(row, valueOrDash(vm.NodeName), valueOrDash(vm.SSH.KeyPath))
+				}
+				rows = append(rows, row)
 			}
-			printTable(out, []string{"NAME", "ROLE", "CONTEXT", "SSH", "MESH_IP", "ENV", "REGION"}, rows)
+			headers := []string{"NAME", "ROLE", "CONTEXT", "SSH", "MESH_IP", "ENV", "REGION"}
+			if verbose {
+				headers = append(headers, "NODE", "SSH_KEY")
+			}
+			printTable(out, headers, rows)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (stock | master | worker | db)")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show Nomad node name and SSH private key path")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
@@ -341,10 +352,11 @@ func formatSSHEndpoint(t config.SSHTarget) string {
 }
 
 type vmProbeResult struct {
-	MeshIP string
-	Roles  []string
-	Env    string
-	Region string
+	MeshIP   string
+	Roles    []string
+	NodeName string
+	Env      string
+	Region   string
 }
 
 const vmProbeScript = `set +e
@@ -406,7 +418,8 @@ func parseVMProbeOutput(out string) vmProbeResult {
 
 	var detected []string
 	if nomadActive {
-		srv, cli, env, reg := parseNomadHCLRole(strings.Join(hclLines, "\n"))
+		srv, cli, nodeName, env, reg := parseNomadHCLRole(strings.Join(hclLines, "\n"))
+		res.NodeName = nodeName
 		res.Env = env
 		res.Region = reg
 		if srv {
@@ -423,7 +436,7 @@ func parseVMProbeOutput(out string) vmProbeResult {
 	return res
 }
 
-func parseNomadHCLRole(hcl string) (serverEnabled, clientEnabled bool, env, region string) {
+func parseNomadHCLRole(hcl string) (serverEnabled, clientEnabled bool, nodeName, env, region string) {
 	section := ""
 	depth := 0
 	inMeta := false
@@ -434,6 +447,10 @@ func parseNomadHCLRole(hcl string) (serverEnabled, clientEnabled bool, env, regi
 			continue
 		}
 		if depth == 0 {
+			if k, v, ok := parseHCLStringKV(line); ok && k == "name" {
+				nodeName = v
+				continue
+			}
 			switch {
 			case strings.HasPrefix(line, "server") && strings.Contains(line, "{"):
 				section = "server"
@@ -483,7 +500,7 @@ func parseNomadHCLRole(hcl string) (serverEnabled, clientEnabled bool, env, regi
 			inMeta = false
 		}
 	}
-	return serverEnabled, clientEnabled, env, region
+	return serverEnabled, clientEnabled, nodeName, env, region
 }
 
 func isHCLEnabledTrue(line string) bool {
@@ -546,6 +563,7 @@ func newVMSyncCmd() *cobra.Command {
 					return fmt.Errorf("sync %q: %w", name, probeErr)
 				}
 				vm.Roles = probe.Roles
+				vm.NodeName = probe.NodeName
 				if probe.MeshIP != "" {
 					vm.MeshIP = probe.MeshIP
 				}

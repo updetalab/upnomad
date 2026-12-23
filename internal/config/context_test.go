@@ -158,4 +158,28 @@ func TestVMStoreLegacyMigrationAndMultiRole(t *testing.T) {
 	if st.VMs["spare"].RoleSummary() != "stock" {
 		t.Fatalf("expected stock, got %q", st.VMs["spare"].RoleSummary())
 	}
+
+	// Verify FindByNomadNode correlates Nomad node names & mesh IPs with VM aliases.
+	st.VMs["dua"] = &VMSpec{
+		Name:   "dua",
+		Roles:  []string{"worker"},
+		MeshIP: "100.107.61.39",
+		SSH:    SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
+	}
+	st.VMs["satu"] = &VMSpec{
+		Name:     "satu",
+		Roles:    []string{"master"},
+		NodeName: "master01",
+		MeshIP:   "100.110.126.112",
+		SSH:      SSHTarget{User: "ubuntu", Host: "38.101.58.118", Port: 20187},
+	}
+	if got := st.FindByNomadNode("worker-01", "100.107.61.39"); got == nil || got.Name != "dua" {
+		t.Fatalf("expected FindByNomadNode to return dua by mesh IP, got %+v", got)
+	}
+	if got := st.FindByNomadNode("master01.global", "100.110.126.112"); got == nil || got.Name != "satu" {
+		t.Fatalf("expected FindByNomadNode to return satu, got %+v", got)
+	}
+	if got := st.FindBySSHEndpoint("217.217.46.171", 20250, ""); got == nil || got.Name != "dua" {
+		t.Fatalf("expected FindBySSHEndpoint to find dua, got %+v", got)
+	}
 }

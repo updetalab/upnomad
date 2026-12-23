@@ -15,6 +15,7 @@ type VMSpec struct {
 	SSH        SSHTarget `yaml:"ssh" json:"ssh"`
 	Roles      []string  `yaml:"roles,omitempty" json:"roles,omitempty"`
 	LegacyRole string    `yaml:"role,omitempty" json:"-"`
+	NodeName   string    `yaml:"node_name,omitempty" json:"node_name,omitempty"`
 	Context    string    `yaml:"context,omitempty" json:"context,omitempty"`
 	Env        string    `yaml:"env,omitempty" json:"env,omitempty"`
 	Region     string    `yaml:"region,omitempty" json:"region,omitempty"`
@@ -97,6 +98,78 @@ func (v *VMSpec) RemoveRole(role string) {
 		}
 	}
 	v.Roles = NormalizeRoles(kept)
+}
+
+// FormatEndpoint renders `user@host:port` (or `user@host` when port is default/unset).
+func (v *VMSpec) FormatEndpoint() string {
+	if v == nil {
+		return "-"
+	}
+	if v.SSH.Port > 0 {
+		return fmt.Sprintf("%s:%d", v.SSH.Destination(), v.SSH.Port)
+	}
+	return v.SSH.Destination()
+}
+
+// FindBySSHEndpoint locates a registered VM matching the given SSH host/port or Tailscale mesh IP.
+func (st *VMStore) FindBySSHEndpoint(host string, port int, meshIP string) *VMSpec {
+	if st == nil || len(st.VMs) == 0 {
+		return nil
+	}
+	effPort := func(p int) int {
+		if p <= 0 {
+			return 22
+		}
+		return p
+	}
+	for _, vm := range st.VMs {
+		if vm == nil {
+			continue
+		}
+		if host != "" && strings.EqualFold(vm.SSH.Host, host) && effPort(vm.SSH.Port) == effPort(port) {
+			return vm
+		}
+		if meshIP != "" && vm.MeshIP == meshIP {
+			return vm
+		}
+	}
+	return nil
+}
+
+// FindByNomadNode matches a Nomad Server or Client node to its registered VM entry
+// by alias, saved NodeName, Tailscale mesh IP, or SSH host.
+func (st *VMStore) FindByNomadNode(nodeName, nodeAddr string) *VMSpec {
+	if st == nil || len(st.VMs) == 0 {
+		return nil
+	}
+	cleanName := strings.TrimSuffix(strings.TrimSpace(nodeName), ".global")
+	if nodeName != "" {
+		if vm := st.VMs[nodeName]; vm != nil {
+			return vm
+		}
+	}
+	if cleanName != "" {
+		if vm := st.VMs[cleanName]; vm != nil {
+			return vm
+		}
+	}
+	for _, vm := range st.VMs {
+		if vm == nil {
+			continue
+		}
+		if cleanName != "" && vm.NodeName != "" && strings.EqualFold(strings.TrimSuffix(vm.NodeName, ".global"), cleanName) {
+			return vm
+		}
+	}
+	for _, vm := range st.VMs {
+		if vm == nil {
+			continue
+		}
+		if nodeAddr != "" && (vm.MeshIP == nodeAddr || vm.SSH.Host == nodeAddr) {
+			return vm
+		}
+	}
+	return nil
 }
 
 // RoleSummary formats Roles cleanly for CLI tables and messages (e.g. "master,worker" or "stock").

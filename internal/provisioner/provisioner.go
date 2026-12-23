@@ -459,23 +459,30 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 	if err := config.SaveStore(st); err != nil {
 		return nil, err
 	}
+	vmName := opts.NodeName
 	roles := []string{"master"}
 	if opts.WithWorker {
 		roles = []string{"master", "worker"}
 	}
 	if existingStore, lErr := config.LoadVMStore(); lErr == nil {
-		if ex := existingStore.VMs[opts.NodeName]; ex != nil && ex.HasRole("db") {
+		if ex := existingStore.FindBySSHEndpoint(sshCopy.Host, sshCopy.Port, meshIP); ex != nil {
+			vmName = ex.Name
+			if ex.HasRole("db") {
+				roles = append(roles, "db")
+			}
+		} else if ex := existingStore.VMs[opts.NodeName]; ex != nil && ex.HasRole("db") {
 			roles = append(roles, "db")
 		}
 	}
 	if err := config.UpsertVM(&config.VMSpec{
-		Name:    opts.NodeName,
-		SSH:     sshCopy,
-		Roles:   roles,
-		Context: opts.ContextName,
-		Env:     opts.Env,
-		Region:  opts.Region,
-		MeshIP:  meshIP,
+		Name:     vmName,
+		SSH:      sshCopy,
+		Roles:    roles,
+		NodeName: opts.NodeName,
+		Context:  opts.ContextName,
+		Env:      opts.Env,
+		Region:   opts.Region,
+		MeshIP:   meshIP,
 	}); err != nil {
 		return nil, err
 	}
@@ -625,20 +632,27 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 		return nil, fmt.Errorf("start nomad worker: %w", err)
 	}
 
+	vmName := opts.NodeName
 	workerRoles := []string{"worker"}
 	if existingStore, lErr := config.LoadVMStore(); lErr == nil {
-		if ex := existingStore.VMs[opts.NodeName]; ex != nil && ex.HasRole("db") {
+		if ex := existingStore.FindBySSHEndpoint(opts.Target.Host, opts.Target.Port, meshIP); ex != nil {
+			vmName = ex.Name
+			if ex.HasRole("db") {
+				workerRoles = append(workerRoles, "db")
+			}
+		} else if ex := existingStore.VMs[opts.NodeName]; ex != nil && ex.HasRole("db") {
 			workerRoles = append(workerRoles, "db")
 		}
 	}
 	if err := config.UpsertVM(&config.VMSpec{
-		Name:    opts.NodeName,
-		SSH:     opts.Target,
-		Roles:   workerRoles,
-		Context: opts.MasterContext.Name,
-		Env:     opts.Env,
-		Region:  opts.Region,
-		MeshIP:  meshIP,
+		Name:     vmName,
+		SSH:      opts.Target,
+		Roles:    workerRoles,
+		NodeName: opts.NodeName,
+		Context:  opts.MasterContext.Name,
+		Env:      opts.Env,
+		Region:   opts.Region,
+		MeshIP:   meshIP,
 	}); err != nil {
 		return nil, err
 	}
