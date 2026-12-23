@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/updetalab/upnomad/internal/config"
 )
 
 func TestTunnelStoreAndPickLocalPort(t *testing.T) {
@@ -66,5 +68,25 @@ func TestTunnelStoreAndPickLocalPort(t *testing.T) {
 	after, err := ListManaged()
 	if err != nil || len(after) != 0 {
 		t.Fatalf("expected empty tunnel list after cleanup, got %+v (%v)", after, err)
+	}
+}
+
+func TestOpenErrorMessagesWithoutMaster(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+	t.Setenv("NOMAD_ADDR", "https://127.0.0.1:59999")
+
+	// Empty context without SSH/Address (like fresh `un context create aot`).
+	_, err := Open(t.Context(), &config.ContextSpec{Name: "aot"})
+	if err == nil || !strings.Contains(err.Error(), `no Nomad Master node is configured for active context "aot"`) ||
+		!strings.Contains(err.Error(), "un master init") {
+		t.Fatalf("expected actionable no-master error for empty context, got: %v", err)
+	}
+
+	// `all` selected when no Nomad cluster exists yet.
+	_, err = Open(t.Context(), nil)
+	if err == nil || !strings.Contains(err.Error(), "no Nomad Master node configured yet") ||
+		!strings.Contains(err.Error(), "un master init") {
+		t.Fatalf("expected actionable no-master error for nil spec, got: %v", err)
 	}
 }

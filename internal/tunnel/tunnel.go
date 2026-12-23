@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -44,17 +45,13 @@ func Open(ctx context.Context, spec *config.ContextSpec) (*Session, error) {
 		return &Session{Address: addr, cleanup: func() {}}, nil
 	}
 	if spec == nil {
-		if envAddr := strings.TrimSpace(os.Getenv("NOMAD_ADDR")); envAddr != "" {
+		envAddr := strings.TrimSpace(os.Getenv("NOMAD_ADDR"))
+		if envAddr != "" {
 			addr := strings.TrimRight(envAddr, "/")
 			if portOpenURL(addr, 300*time.Millisecond) {
 				return &Session{Address: addr, cleanup: func() {}}, nil
 			}
-			return nil, fmt.Errorf(
-				"NOMAD_ADDR (%s) is unreachable and no upnomad context is active.\n"+
-					"  - If using an external cluster tunnel, start the tunnel first\n"+
-					"  - Or configure upnomad via `un master init <user@host[:port]>` / `un context create <name> ...` (and unset NOMAD_ADDR)",
-				addr,
-			)
+			return nil, noMasterClusterError(nil, addr)
 		}
 		if portOpen("127.0.0.1", defaultRemoteNomadPort, 300*time.Millisecond) {
 			return &Session{
@@ -62,17 +59,18 @@ func Open(ctx context.Context, spec *config.ContextSpec) (*Session, error) {
 				cleanup: func() {},
 			}, nil
 		}
-		return nil, errors.New("no active upnomad context or reachable Nomad API (run `un master init <user@host[:port]>` or `un context create`)")
+		return nil, noMasterClusterError(nil, "")
 	}
 	if spec.SSH == nil || spec.SSH.Host == "" {
-		if envAddr := strings.TrimSpace(os.Getenv("NOMAD_ADDR")); envAddr != "" {
+		envAddr := strings.TrimSpace(os.Getenv("NOMAD_ADDR"))
+		if envAddr != "" {
 			addr := strings.TrimRight(envAddr, "/")
-			if err := ensureReachableURL(addr, "NOMAD_ADDR"); err != nil {
-				return nil, err
+			if portOpenURL(addr, 300*time.Millisecond) {
+				return &Session{Address: addr, cleanup: func() {}}, nil
 			}
-			return &Session{Address: addr, cleanup: func() {}}, nil
+			return nil, noMasterClusterError(spec, addr)
 		}
-		return nil, fmt.Errorf("context %q has neither address nor ssh target configured", spec.Name)
+		return nil, noMasterClusterError(spec, "")
 	}
 
 	remotePort := spec.RemotePort
@@ -156,6 +154,50 @@ func NewNomadClient(addr string, spec *config.ContextSpec) (*api.Client, error) 
 	}
 
 	return api.NewClient(cfg)
+}
+
+func noMasterClusterError(spec *config.ContextSpec, envAddr string) error {
+	var available []string
+	if st, err := config.LoadStore(); err == nil && st != nil {
+		for name, c := range st.Contexts {
+			if c != nil && (strings.TrimSpace(c.Address) != "" || (c.SSH != nil && strings.TrimSpace(c.SSH.Host) != "")) {
+				available = append(available, name)
+			}
+		}
+		sort.Strings(available)
+	}
+
+	envNote := ""
+	if envAddr != "" {
+		envNote = fmt.Sprintf("\n  (fallback env NOMAD_ADDR=%s is also not reachable)", envAddr)
+	}
+	switchNote := ""
+	if len(available) > 0 {
+		switchNote = fmt.Sprintf("\n  - Or switch to an existing cluster : un context use %s (available: %s)", available[0], strings.Join(available, ", "))
+	}
+
+	if spec != nil {
+		return fmt.Errorf(
+			"no Nomad Master node is configured for active context %q%s\n"+
+				"  - Bootstrap a new Nomad Master : un master init <vm_alias|user@host[:port]> --context-name %s\n"+
+				"  - Or attach an existing Master : un context create %s --ssh <user@host[:port]> --ca-cert <ca.pem> --token-file <token> --use%s",
+			spec.Name, envNote, spec.Name, spec.Name, switchNote,
+		)
+	}
+	if len(available) > 0 {
+		return fmt.Errorf(
+			"no Nomad Master context selected (`all` is active)%s\n"+
+				"  - Switch to a cluster context : un context use %s (available: %s)\n"+
+				"  - Or bootstrap a new Master   : un master init <vm_alias|user@host[:port]>",
+			envNote, available[0], strings.Join(available, ", "),
+		)
+	}
+	return fmt.Errorf(
+		"no Nomad Master node configured yet%s\n"+
+			"  - Provision a new Nomad Master : un master init <vm_alias|user@host[:port]>\n"+
+			"  - Or connect an existing one   : un context create <name> --ssh <user@host[:port]> --ca-cert <ca.pem> --token-file <token> --use",
+		envNote,
+	)
 }
 
 func portOpenURL(rawURL string, timeout time.Duration) bool {
