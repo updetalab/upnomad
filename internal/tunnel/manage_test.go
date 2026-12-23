@@ -1,0 +1,69 @@
+package tunnel
+
+import (
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTunnelStoreAndPickLocalPort(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+
+	// Occupy 16432 to verify auto-increment picks 16433.
+	ln, err := net.Listen("tcp", "127.0.0.1:16432")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	if _, err := PickLocalPort(16432, 16432, nil); err == nil {
+		t.Fatalf("expected busy explicit port to fail")
+	}
+	picked, err := PickLocalPort(16432, 0, nil)
+	if err != nil || picked <= 16432 {
+		t.Fatalf("expected PickLocalPort to skip 16432, got %d (%v)", picked, err)
+	}
+
+	st := &TunnelStore{
+		Tunnels: map[string]*TunnelEntry{
+			"db-stg": {
+				Name:       "db-stg",
+				Kind:       "db",
+				Target:     "db-stg",
+				SSHDest:    "ubuntu@217.217.46.171",
+				LocalPort:  16433,
+				RemotePort: 6432,
+				PID:        999999, // guaranteed non-existent -> stale
+				StartedAt:  time.Now().UTC(),
+			},
+		},
+	}
+	if err := SaveTunnelStore(st); err != nil {
+		t.Fatalf("SaveTunnelStore: %v", err)
+	}
+	path, err := TunnelsFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "DO NOT EDIT") {
+		t.Fatalf("expected DO NOT EDIT header in tunnels.yaml, got:\n%s", string(raw))
+	}
+
+	list, err := ListManaged()
+	if err != nil || len(list) != 1 || list[0].Status != "stale" {
+		t.Fatalf("expected 1 stale tunnel entry, got %+v (%v)", list, err)
+	}
+
+	removed, err := StopAllManaged(true)
+	if err != nil || len(removed) != 1 || removed[0] != "db-stg" {
+		t.Fatalf("expected StopAllManaged(staleOnly=true) to remove db-stg, got %v (%v)", removed, err)
+	}
+	after, err := ListManaged()
+	if err != nil || len(after) != 0 {
+		t.Fatalf("expected empty tunnel list after cleanup, got %+v (%v)", after, err)
+	}
+}

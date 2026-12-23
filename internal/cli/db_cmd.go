@@ -167,6 +167,7 @@ func newDBInitNodeCmd(rootOpts *rootOptions) *cobra.Command {
 		bindIP        string
 		env           string
 		pgVersion     string
+		pgImage       string
 		pgPort        int
 		pgBouncerPort int
 		swapMB        int
@@ -274,6 +275,7 @@ func newDBInitNodeCmd(rootOpts *rootOptions) *cobra.Command {
 				BindIP:           bindIP,
 				Env:              env,
 				PGVersion:        pgVersion,
+				PGImage:          pgImage,
 				PGPort:           pgPort,
 				PgBouncerPort:    pgBouncerPort,
 				SwapMB:           swapMB,
@@ -318,7 +320,8 @@ func newDBInitNodeCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Tailscale auth key (or set env TS_AUTHKEY)")
 	cmd.Flags().StringVar(&bindIP, "bind-ip", "", "Explicit data-plane bind IP override")
 	cmd.Flags().StringVar(&env, "env", "", "Environment label (`staging` | `prod` | `shared`)")
-	cmd.Flags().StringVar(&pgVersion, "pg-version", db.DefaultPGVersion, "PostgreSQL Docker image major version")
+	cmd.Flags().StringVar(&pgVersion, "pg-version", db.DefaultPGVersion, "PostgreSQL Docker image major version (e.g. 17, 18)")
+	cmd.Flags().StringVar(&pgImage, "pg-image", "", "Override full PostgreSQL Docker image (e.g. pgvector/pgvector:pg18)")
 	cmd.Flags().IntVar(&pgPort, "pg-port", config.DefaultPGPort, "Direct PostgreSQL port")
 	cmd.Flags().IntVar(&pgBouncerPort, "pgbouncer-port", config.DefaultPgBouncerPort, "PgBouncer pooler port")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
@@ -406,7 +409,7 @@ func newDBCreateCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create <db_name>",
 		Short: "Create a database and role (optionally saving the DSN to BWS)",
-		Args:  requireExactArg("un db create myapp_stg --extensions pgvector --pooler"),
+		Args:  requireExactArg("un db create myapp_stg --extensions pg_trgm,uuid-ossp"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, err := resolveDBHostFromCmd(rootOpts, hostFlag)
 			if err != nil {
@@ -482,7 +485,7 @@ func newDBCreateCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&hostFlag, "host", "", "Target DB host name")
 	cmd.Flags().StringVar(&userFlag, "user", "", "Database role/user (default: same as DB name)")
 	cmd.Flags().StringVar(&passwordFlag, "password", "", "Explicit password (default: auto-generated)")
-	cmd.Flags().StringVar(&extensions, "extensions", "", "Comma-separated extensions (e.g. pgvector,pg_trgm)")
+	cmd.Flags().StringVar(&extensions, "extensions", "", "Comma-separated Postgres extensions (built-in: pg_trgm,uuid-ossp,pgcrypto,citext,hstore; pgvector needs --pg-image)")
 	cmd.Flags().BoolVar(&pooler, "pooler", false, "Use PgBouncer port (6432) for primary DSN")
 	cmd.Flags().BoolVar(&ifNotExists, "if-not-exists", false, "Succeed idempotently if the database already exists")
 	cmd.Flags().StringVar(&bwsKey, "bws-key", "", "Save/update DSN in Bitwarden Secrets under this key")

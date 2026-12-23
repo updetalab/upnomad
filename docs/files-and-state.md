@@ -13,6 +13,7 @@
 ├── contexts.yaml                  # Cluster profiles, Nomad endpoints, SSH & Tailscale defaults
 ├── vms.yaml                       # Registered VPS/VM aliases, SSH targets, roles, and mesh IPs
 ├── db_hosts.yaml                  # Dedicated PostgreSQL + PgBouncer host endpoints
+├── tunnels.yaml                   # Managed background SSH tunnels (PID, local/remote ports)
 └── clusters/
     └── <context-name>/
         ├── token                  # Nomad ACL operator/management token (0600)

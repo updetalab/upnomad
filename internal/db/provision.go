@@ -28,6 +28,7 @@ type InitNodeOptions struct {
 	BindIP           string
 	Env              string
 	PGVersion        string
+	PGImage          string
 	PGPort           int
 	PgBouncerPort    int
 	SwapMB           int
@@ -103,7 +104,14 @@ func InitNode(ctx context.Context, runner sshx.Runner, opts InitNodeOptions) (*I
 		opts.S3Prefix = "postgres/" + opts.HostName
 	}
 
-	pgImage := fmt.Sprintf("postgres:%s-alpine", opts.PGVersion)
+	pgImage := strings.TrimSpace(opts.PGImage)
+	if pgImage == "" {
+		pgImage = fmt.Sprintf("postgres:%s-alpine", opts.PGVersion)
+	}
+	pgMajor := parsePGMajor(pgImage)
+	if pgMajor == 0 {
+		pgMajor = parsePGMajor(opts.PGVersion)
+	}
 	bindIP := strings.TrimSpace(opts.BindIP)
 	if bindIP == "" && opts.DryRun {
 		if opts.Mesh == "tailscale" {
@@ -116,6 +124,7 @@ func InitNode(ctx context.Context, runner sshx.Runner, opts InitNodeOptions) (*I
 	if opts.DryRun {
 		compose := RenderCompose(ComposeOptions{
 			PostgresImage:         pgImage,
+			PGMajor:               pgMajor,
 			PgBouncerImage:        DefaultPgBouncerImage,
 			BindIP:                bindIP,
 			PostgresPort:          opts.PGPort,
@@ -233,6 +242,7 @@ sudo install -d -m 700 %q %q
 
 	compose := RenderCompose(ComposeOptions{
 		PostgresImage:         pgImage,
+		PGMajor:               pgMajor,
 		PgBouncerImage:        DefaultPgBouncerImage,
 		BindIP:                bindIP,
 		PostgresPort:          opts.PGPort,

@@ -94,13 +94,24 @@ un cluster destroy [--remove-vms] [-y]  # uninstall Nomad on cluster VPSes (VMs 
 un db hosts [--json]                                         # list registered DB hosts
 un db use <host>                                             # set default DB host
 un db rm <host> [-y]                                         # remove local DB host registration
-un db init-node <user@host[:port]|vm_alias> [flags]          # install Postgres + PgBouncer + cron backup
+un db init-node <user@host[:port]|vm_alias> [flags]          # install Postgres (--pg-version 17|18, --pg-image) + PgBouncer + cron backup
 un db ls [--host <h>] [--json]                               # list databases on host
-un db create <db_name> [--extensions pgvector,pg_trgm] [--pooler] [--bws-key KEY] [--json]
+un db create <db_name> [--extensions pg_trgm,uuid-ossp] [--pooler] [--bws-key KEY] [--json]
 un db drop <db_name> [--force] [--drop-user] [-y]
 un db dsn <db_name> [--pooler] [--rotate-password] [--bws-key KEY] [--json]
 un db psql [db_name] [-q "SELECT 1;"]
 un db backup [db_name] [--local-only] [--json]
 un db backups [--host <h>] [--json]
 un db restore <db_name> <backup_file_or_s3_path> [--create] [--clean] [-y]
+```
+
+---
+
+## `un tunnel` — Persistent Background SSH Tunnels (DB & Nomad)
+
+```bash
+un tunnel up db [db_host] [--port 16432] [--direct]   # background tunnel to PgBouncer (:6432) or Postgres (:5432)
+un tunnel up nomad [context] [--port 14646]           # background tunnel to Nomad Web UI / HTTPS API (:4646)
+un tunnel ls [--json]                                 # list tunnels and live PID/port health (`alive` | `stale`)
+un tunnel rm <name> | --all | --stale                 # stop background tunnel and remove from tunnels.yaml
 ```

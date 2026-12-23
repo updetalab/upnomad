@@ -114,8 +114,25 @@ func TestInitNodeDryRunAndIdempotentProvision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InitNode dry-run: %v", err)
 	}
-	if !strings.Contains(dryRes.ComposeYAML, "AUTH_DBNAME: postgres") {
-		t.Fatalf("expected AUTH_DBNAME: postgres in compose:\n%s", dryRes.ComposeYAML)
+	if !strings.Contains(dryRes.ComposeYAML, "AUTH_DBNAME: postgres") ||
+		!strings.Contains(dryRes.ComposeYAML, `"/opt/upnomad/volumes/postgres:/var/lib/postgresql/data"`) {
+		t.Fatalf("expected PG 17 mount and AUTH_DBNAME in compose:\n%s", dryRes.ComposeYAML)
+	}
+
+	pg18Res, err := InitNode(context.Background(), &fakeRunner{}, InitNodeOptions{
+		HostName:  "db-18",
+		Target:    config.SSHTarget{User: "ubuntu", Host: "43.173.8.11", Port: 22},
+		Mesh:      "none",
+		PGVersion: "18",
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("InitNode PG 18 dry-run: %v", err)
+	}
+	if !strings.Contains(pg18Res.ComposeYAML, "postgres:18-alpine") ||
+		!strings.Contains(pg18Res.ComposeYAML, `"/opt/upnomad/volumes/postgres:/var/lib/postgresql"`) ||
+		strings.Contains(pg18Res.ComposeYAML, "/var/lib/postgresql/data") {
+		t.Fatalf("expected postgres:18-alpine with PG 18 /var/lib/postgresql mount:\n%s", pg18Res.ComposeYAML)
 	}
 
 	runner := &fakeRunner{

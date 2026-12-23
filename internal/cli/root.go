@@ -40,6 +40,7 @@ func NewRootCmd() *cobra.Command {
 		newMachineCmd(opts),
 		newClusterCmd(opts),
 		newDBCmd(opts),
+		newTunnelCmd(opts),
 		newStatusCmd(opts),
 		newLsCmd(opts),
 	)

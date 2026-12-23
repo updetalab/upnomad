@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/nomad/api"
 	"github.com/updetalab/upnomad/internal/config"
+	"github.com/updetalab/upnomad/internal/tunnel"
 )
 
 func runCLIForTest(args ...string) (string, string, error) {
@@ -364,5 +366,42 @@ func TestDefaultNodeNameFromVMAlias(t *testing.T) {
 	wOut, _, err := runCLIForTest("worker", "add", "dua", "--dry-run")
 	if err != nil || !strings.Contains(wOut, `name       = "worker-dua"`) {
 		t.Fatalf("expected worker-dua in dry-run HCL, err=%v\n%s", err, wOut)
+	}
+}
+
+func TestTunnelCLIListAndRemove(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+
+	emptyOut, _, err := runCLIForTest("tunnel", "ls")
+	if err != nil || !strings.Contains(emptyOut, "No managed tunnels") {
+		t.Fatalf("unexpected empty `un tunnel ls`: %q err=%v", emptyOut, err)
+	}
+
+	if err := tunnel.SaveTunnelStore(&tunnel.TunnelStore{
+		Tunnels: map[string]*tunnel.TunnelEntry{
+			"db-stg": {
+				Name:       "db-stg",
+				Kind:       "db",
+				Target:     "db-stg",
+				SSHDest:    "ubuntu@217.217.46.171",
+				LocalPort:  16432,
+				RemotePort: 6432,
+				PID:        999999,
+				StartedAt:  time.Now().UTC(),
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	lsOut, _, err := runCLIForTest("tunnel", "ls")
+	if err != nil || !strings.Contains(lsOut, "db-stg") || !strings.Contains(lsOut, "stale") {
+		t.Fatalf("unexpected `un tunnel ls`: %q err=%v", lsOut, err)
+	}
+
+	rmOut, _, err := runCLIForTest("tunnel", "rm", "db-stg")
+	if err != nil || !strings.Contains(rmOut, `Stopped tunnel "db-stg"`) {
+		t.Fatalf("unexpected `un tunnel rm`: %q err=%v", rmOut, err)
 	}
 }

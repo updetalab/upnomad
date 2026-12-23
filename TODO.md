@@ -29,7 +29,8 @@ Goal: full read-only & debugging suite from any directory.
 - [ ] `un inspect <job> [--json]`
 - [ ] `un logs <job> [-f | -n | --stderr | --task | --alloc]`
 - [ ] `un exec <job> [--task | --alloc] -- <cmd>`
-- [ ] `un tunnel [up | status | down]` (persistent `:4646` helper for Nomad Web UI).
+- [x] `un tunnel [up | ls | rm]` (persistent background SSH tunnel manager for PostgreSQL hosts `:6432`/`:5432` and Nomad UI `:4646`, tracked in `~/.config/un/tunnels.yaml`).
+- [x] PostgreSQL 18 Docker volume layout support (`--pg-version 18` -> `/var/lib/postgresql`) & custom `--pg-image` override on `un db init-node`.
 
 ---
 
