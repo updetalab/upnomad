@@ -85,10 +85,29 @@ func mustOut(cmd *cobra.Command) io.Writer {
 	return os.Stdout
 }
 
-func requireExactArg(example string) cobra.PositionalArgs {
+func requireExactArgs(expected int, example string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if len(args) != 1 {
-			return fmt.Errorf("expected 1 argument for `%s` (got %d)\n  example: %s", cmd.CommandPath(), len(args), example)
+		if len(args) != expected {
+			return fmt.Errorf(
+				"expected %d argument(s) for `%s` (usage: `%s`), got %d\n  example: %s",
+				expected, cmd.CommandPath(), cmd.Use, len(args), example,
+			)
+		}
+		return nil
+	}
+}
+
+func requireExactArg(example string) cobra.PositionalArgs {
+	return requireExactArgs(1, example)
+}
+
+func requireMinArgs(minimum int, example string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) < minimum {
+			return fmt.Errorf(
+				"expected at least %d argument(s) for `%s` (usage: `%s`), got %d\n  example: %s",
+				minimum, cmd.CommandPath(), cmd.Use, len(args), example,
+			)
 		}
 		return nil
 	}

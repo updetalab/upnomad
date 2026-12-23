@@ -197,7 +197,7 @@ func newContextCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create or update a context",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un context create staging --ssh ubuntu@203.0.113.10 --use"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			if name == "" || name == "all" || name == "none" || name == "default" {
@@ -288,7 +288,7 @@ func newContextUseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "use <name>",
 		Short: "Switch active context (`all` resets to cluster-wide)",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un context use lab"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			st, err := config.LoadStore()
@@ -340,7 +340,7 @@ func newContextRmCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rm <name>",
 		Short: "Delete a saved context",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un context rm lab"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			st, err := config.LoadStore()

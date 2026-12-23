@@ -166,4 +166,11 @@ func TestImprovedCLIErrorMessages(t *testing.T) {
 	if err2 == nil || !strings.Contains(err2.Error(), "NOMAD_ADDR") {
 		t.Fatalf("expected actionable NOMAD_ADDR error, got: %v", err2)
 	}
+
+	cmd3 := NewRootCmd()
+	cmd3.SetArgs([]string{"vm", "register", "satu"})
+	err3 := cmd3.Execute()
+	if err3 == nil || !strings.Contains(err3.Error(), "un vm register worker01") {
+		t.Fatalf("expected example hint for vm register, got: %v", err3)
+	}
 }

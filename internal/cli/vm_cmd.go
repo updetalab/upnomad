@@ -38,7 +38,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 		Use:     "register <name> <user@host[:port]>",
 		Aliases: []string{"add"},
 		Short:   "Verify SSH/sudo access (auto-injecting .pub key if needed) and save a VM alias",
-		Args:    cobra.ExactArgs(2),
+		Args:    requireExactArgs(2, "un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --copy-id"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			activeCtx, _, err := config.ResolveActiveContext(rootOpts.contextName)
@@ -204,7 +204,7 @@ func newVMSSHCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ssh <vm_alias_or_target> [-- <cmd>]",
 		Short: "Open an interactive SSH shell or run a command on a registered VM",
-		Args:  cobra.MinimumNArgs(1),
+		Args:  requireMinArgs(1, "un vm ssh worker01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			activeCtx, _, err := config.ResolveActiveContext(rootOpts.contextName)
 			if err != nil {

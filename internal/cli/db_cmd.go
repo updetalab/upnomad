@@ -97,7 +97,7 @@ func newDBUseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "use <name>",
 		Short: "Set the default PostgreSQL host",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un db use db-stg"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			st, err := config.LoadDbStore()
@@ -122,7 +122,7 @@ func newDBRmCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rm <name>",
 		Short: "Remove a local PostgreSQL host registration (does not wipe remote VPS data)",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un db rm db-stg -y"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			st, err := config.LoadDbStore()
@@ -402,7 +402,7 @@ func newDBCreateCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create <db_name>",
 		Short: "Create a database and role (optionally saving the DSN to BWS)",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un db create myapp_stg --extensions pgvector --pooler"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, err := resolveDBHostFromCmd(rootOpts, hostFlag)
 			if err != nil {
@@ -494,7 +494,7 @@ func newDBDropCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "drop <db_name>",
 		Short: "Drop a PostgreSQL database",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un db drop myapp_stg --force --drop-user -y"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, err := resolveDBHostFromCmd(rootOpts, hostFlag)
 			if err != nil {
@@ -542,7 +542,7 @@ func newDBDSNCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "dsn <db_name>",
 		Short: "Print or rotate a database DSN",
-		Args:  cobra.ExactArgs(1),
+		Args:  requireExactArg("un db dsn myapp_stg --pooler --rotate-password"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, err := resolveDBHostFromCmd(rootOpts, hostFlag)
 			if err != nil {
@@ -775,7 +775,7 @@ func newDBRestoreCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "restore <db_name> <backup_file_or_s3_path>",
 		Short: "Restore a PostgreSQL database from a local dump or s3://... path",
-		Args:  cobra.ExactArgs(2),
+		Args:  requireExactArgs(2, "un db restore myapp_stg 20261223-020000/myapp_stg.dump --create --clean -y"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, err := resolveDBHostFromCmd(rootOpts, hostFlag)
 			if err != nil {
