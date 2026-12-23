@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/nomad/api"
 	"github.com/spf13/cobra"
 	"github.com/updetalab/upnomad/internal/config"
+	"github.com/updetalab/upnomad/internal/nomad"
 	"github.com/updetalab/upnomad/internal/provisioner"
 	"github.com/updetalab/upnomad/internal/sshx"
 	"github.com/updetalab/upnomad/internal/tunnel"
@@ -695,7 +696,12 @@ func newStatusCmd(rootOpts *rootOptions) *cobra.Command {
 }
 
 func newLsCmd(rootOpts *rootOptions) *cobra.Command {
-	var jsonFlag bool
+	var (
+		projectFlag string
+		prefixFlag  string
+		tagFlags    []string
+		jsonFlag    bool
+	)
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List Nomad jobs in the cluster",
@@ -714,17 +720,21 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			jobs, _, err := client.Jobs().List(nil)
+			filter := nomad.MergeFilter(spec, projectFlag, prefixFlag, tagFlags)
+			jobs, _, err := nomad.ListJobsFiltered(client, filter)
 			if err != nil {
-				return fmt.Errorf("list jobs: %w", err)
+				return err
 			}
-			sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID < jobs[j].ID })
 
 			out := mustOut(cmd)
 			if jsonFlag {
 				return printJSON(out, jobs)
 			}
 			if len(jobs) == 0 {
+				if filter.Project != "" || filter.Prefix != "" || len(filter.Tags) > 0 {
+					_, _ = fmt.Fprintln(out, "No Nomad jobs match the active context/filter.")
+					return nil
+				}
 				_, _ = fmt.Fprintln(out, "No Nomad jobs deployed yet.")
 				return nil
 			}
@@ -749,6 +759,9 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&projectFlag, "project", "p", "", "Filter by Nomad job meta.project (overrides context)")
+	cmd.Flags().StringVar(&prefixFlag, "prefix", "", "Filter by job name/ID prefix (overrides context)")
+	cmd.Flags().StringSliceVarP(&tagFlags, "tag", "t", nil, "Filter by job meta/service tag (repeatable or comma-separated)")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }

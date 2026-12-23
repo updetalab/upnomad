@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"sort"
@@ -132,17 +133,17 @@ func Open(ctx context.Context, spec *config.ContextSpec) (*Session, error) {
 
 // NewNomadClient returns an authenticated HashiCorp Nomad API client for addr.
 func NewNomadClient(addr string, spec *config.ContextSpec) (*api.Client, error) {
+	if strings.HasPrefix(addr, "https://127.0.0.1:") {
+		// Tunneled Master setups don't have direct laptop -> NAT-worker IP connectivity,
+		// so fail fast on direct client dials and proxy Logs/Exec via Nomad Server.
+		api.ClientConnTimeout = 50 * time.Millisecond
+	}
 	cfg := api.DefaultConfig()
 	cfg.Address = addr
 
-	if spec != nil && spec.CACert != "" {
-		expanded, err := config.ExpandPath(spec.CACert)
-		if err != nil {
-			return nil, err
-		}
-		cfg.TLSConfig.CACert = expanded
-	} else if caEnv := strings.TrimSpace(os.Getenv("NOMAD_CACERT")); caEnv != "" {
-		cfg.TLSConfig.CACert = caEnv
+	caPath := resolveCACertPath(spec)
+	if caPath != "" {
+		cfg.TLSConfig.CACert = caPath
 	}
 
 	token, err := spec.ResolveToken()
@@ -154,6 +155,30 @@ func NewNomadClient(addr string, spec *config.ContextSpec) (*api.Client, error) 
 	}
 
 	return api.NewClient(cfg)
+}
+
+func resolveCACertPath(spec *config.ContextSpec) string {
+	if spec != nil && spec.CACert != "" {
+		if expanded, err := config.ExpandPath(spec.CACert); err == nil {
+			return expanded
+		}
+	}
+	return strings.TrimSpace(os.Getenv("NOMAD_CACERT"))
+}
+
+// NewHTTPClient creates an HTTP client trusting the context CA certificate.
+func NewHTTPClient(spec *config.ContextSpec) (*http.Client, error) {
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
+	httpClient := &http.Client{Transport: transport}
+	if caPath := resolveCACertPath(spec); caPath != "" {
+		if err := api.ConfigureTLS(httpClient, &api.TLSConfig{CACert: caPath}); err != nil {
+			return nil, fmt.Errorf("configure TLS with CA %s: %w", caPath, err)
+		}
+	}
+	return httpClient, nil
 }
 
 func noMasterClusterError(spec *config.ContextSpec, envAddr string) error {

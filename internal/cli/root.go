@@ -43,6 +43,11 @@ func NewRootCmd() *cobra.Command {
 		newTunnelCmd(opts),
 		newStatusCmd(opts),
 		newLsCmd(opts),
+		newPsCmd(opts),
+		newInspectCmd(opts),
+		newLogsCmd(opts),
+		newExecCmd(opts),
+		newUICmd(opts),
 	)
 	enforceSubcommandErrors(cmd)
 	return cmd

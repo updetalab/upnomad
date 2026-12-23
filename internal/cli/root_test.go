@@ -408,3 +408,41 @@ func TestTunnelCLIListAndRemove(t *testing.T) {
 		t.Fatalf("unexpected `un tunnel rm`: %q err=%v", rmOut, err)
 	}
 }
+
+func TestWorkloadCommandsHelpAndValidation(t *testing.T) {
+	for _, pair := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ls", "--help"}, "--project"},
+		{[]string{"ps", "--help"}, "ALLOCATIONS"},
+		{[]string{"inspect", "--help"}, "Inspect a Nomad job"},
+		{[]string{"logs", "--help"}, "--stderr"},
+		{[]string{"exec", "--help"}, "--tty"},
+		{[]string{"ui", "--help"}, "--no-open"},
+	} {
+		out, _, err := runCLIForTest(pair.args...)
+		if err != nil {
+			t.Fatalf("help for %v failed: %v", pair.args, err)
+		}
+		if !strings.Contains(out, pair.want) && !strings.Contains(strings.ToUpper(out), strings.ToUpper(pair.want)) {
+			t.Fatalf("help for %v missing %q:\n%s", pair.args, pair.want, out)
+		}
+	}
+
+	if _, _, err := runCLIForTest("inspect"); err == nil || !strings.Contains(err.Error(), "<job>") {
+		t.Fatalf("expected missing <job> error on `un inspect`, got: %v", err)
+	}
+	if _, _, err := runCLIForTest("logs"); err == nil || !strings.Contains(err.Error(), "<job>") {
+		t.Fatalf("expected missing <job> error on `un logs`, got: %v", err)
+	}
+	if _, _, err := runCLIForTest("exec", "web-api"); err == nil || !strings.Contains(err.Error(), "<command>") {
+		t.Fatalf("expected missing <command> error on `un exec`, got: %v", err)
+	}
+	if _, _, err := runCLIForTest("exec", "--", "ls"); err == nil || !strings.Contains(err.Error(), "missing required argument <job>") {
+		t.Fatalf("expected missing <job> error on `un exec -- ls`, got: %v", err)
+	}
+	if _, _, err := runCLIForTest("ps", "a", "b"); err == nil || !strings.Contains(err.Error(), "unexpected extra argument(s)") {
+		t.Fatalf("expected extra arg error on `un ps a b`, got: %v", err)
+	}
+}

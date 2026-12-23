@@ -20,17 +20,17 @@ Goal: prove end-to-end bootstrap on worst-case hardware (**2x 1 GB RAM / 1 Core 
 
 ---
 
-## `v0.1` — Core Read, Auth & Context Filtering *(Foundations)*
+## `v0.1` — Core Read, Auth & Context Filtering *(Implemented)*
 Goal: full read-only & debugging suite from any directory.
 
-- [ ] Extended `contexts.yaml` filtering (`--project`, `--prefix`, `--tag`) on `un ls` and `un ps`.
-- [ ] `un ps [job] [-a | --project | --tag | --json]`
-- [ ] `un inspect <job> [--json]`
-- [ ] `un logs <job> [-f | -n | --stderr | --task | --alloc]`
-- [ ] `un exec <job> [--task | --alloc] -- <cmd>`
+- [x] Extended `contexts.yaml` filtering (`--project`, `--prefix`, `--tag`) on `un ls` and `un ps`.
+- [x] `un ps [job] [-a | --project | --prefix | --tag | --json]`
+- [x] `un inspect <job> [--json]`
+- [x] `un logs <job> [-f | -n | --stderr | --task | --alloc]`
+- [x] `un exec <job> [--task | --alloc] [-t] -- <cmd>`
 - [x] `un tunnel [up | ls | rm]` (persistent background SSH tunnel manager for PostgreSQL hosts `:6432`/`:5432` and Nomad UI `:4646`, tracked in `~/.config/un/tunnels.yaml`).
 - [x] PostgreSQL 18 Docker volume layout support (`--pg-version 18` -> `/var/lib/postgresql`) & custom `--pg-image` override on `un db init-node`.
-- [ ] `un ui` (or Nomad UI auto-auth helper): one-time token (`?ott=`) or local authenticated reverse proxy so `un` opens the Nomad dashboard without "Not Secure" or manual token paste.
+- [x] `un ui` (local authenticated HTTP proxy + Nomad one-time token `?ott=` so `un` opens the official Nomad dashboard on `http://127.0.0.1:<port>` without "Not Secure" TLS warnings or manual ACL token paste).
 
 ---
 

@@ -78,12 +78,17 @@ un machine ls [-v] [--json]
 
 ---
 
-## `un cluster`, `un status`, `un ls`
+## `un cluster`, `un status`, `un ls`, & Workload Debugging (`v0.1`)
 
 ```bash
-un status [--json]                      # show leader, server members, ready worker count, and job count
-un ls [--json]                          # list Nomad jobs
-un cluster destroy [--remove-vms] [-y]  # uninstall Nomad on cluster VPSes (VMs revert to stock unless --remove-vms)
+un status [--json]                                         # show leader, server members, ready worker count, and job count
+un ls [--project P] [--prefix X] [--tag T] [--json]        # list Nomad jobs (inherits project/prefix/tags from active context)
+un ps [job] [-a] [--project P] [--prefix X] [--tag T]      # list running allocations (or all with -a)
+un inspect <job> [--json]                                  # inspect job spec, extracted endpoints, task groups, deployment, and allocs
+un logs <job> [-f] [-n 100] [--stderr] [--task T] [--alloc ID]
+un exec <job> [--task T] [--alloc ID] [-t] -- <cmd...>     # execute a command inside a running job container
+un ui [--port 14646] [--no-open]                           # open official Nomad Web UI via authenticated local HTTP proxy (?ott=)
+un cluster destroy [--remove-vms] [-y]                     # uninstall Nomad on cluster VPSes (VMs revert to stock unless --remove-vms)
 ```
 
 ---
