@@ -65,12 +65,12 @@ un master enable-worker [--env staging] [--region default] [--force] [--dry-run]
 un master disable-worker [-y] [--dry-run]
 un master ls [-v] [--json]
 
-# Worker (Nomad client) commands (accepts Nomad node name/ID or VM alias)
+# Worker (Nomad client) commands (target Nomad node name/ID; SSH resolved via vms.yaml)
 un worker add <user@host[:port]|vm_alias> [--name worker-01] [--env staging] [--region nat-lab] [--dry-run]
 un worker ls [-v] [--json]
-un worker drain <node_or_vm> [--deadline 2m] [-y]
-un worker ready <node_or_vm>
-un worker rm <node_or_vm> [--remove-vm] [-y]
+un worker drain <node_name_or_id> [--deadline 2m] [-y]
+un worker ready <node_name_or_id>
+un worker rm <node_name_or_id> [--remove-vm] [-y]
 
 # Combined view across Masters and Workers (-v includes SSH endpoints from vms.yaml)
 un machine ls [-v] [--json]

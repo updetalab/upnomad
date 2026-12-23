@@ -304,4 +304,19 @@ func TestRevertOrRemoveVM(t *testing.T) {
 	if _, ok := st.VMs["dua"]; ok {
 		t.Fatalf("expected dua to be deleted when removeVM=true")
 	}
+
+	// Verify rejectBareVMAlias warns cleanly instead of accepting VM alias for worker commands.
+	vmStore := &config.VMStore{
+		VMs: map[string]*config.VMSpec{
+			"dua": {
+				Name:     "dua",
+				Roles:    []string{"worker"},
+				NodeName: "worker-01",
+			},
+		},
+	}
+	err := rejectBareVMAlias(nil, vmStore, "rm", "dua")
+	if err == nil || !strings.Contains(err.Error(), `is a VM alias`) || !strings.Contains(err.Error(), `un worker rm worker-01`) {
+		t.Fatalf("expected VM alias warning directing to worker-01, got: %v", err)
+	}
 }

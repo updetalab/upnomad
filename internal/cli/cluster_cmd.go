@@ -278,7 +278,7 @@ func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 		yes          bool
 	)
 	cmd := &cobra.Command{
-		Use:   "drain <node_or_vm>",
+		Use:   "drain <node_name_or_id>",
 		Short: "Drain allocations off a Nomad worker node before maintenance or removal",
 		Args:  requireExactArg("un worker drain worker-01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -296,7 +296,7 @@ func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			vmStore, _ := config.LoadVMStore()
-			node, _, err := resolveWorkerTarget(client, vmStore, args[0])
+			node, _, err := resolveWorkerTarget(client, vmStore, "drain", args[0])
 			if err != nil {
 				return err
 			}
@@ -325,7 +325,7 @@ func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 
 func newWorkerReadyCmd(rootOpts *rootOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "ready <node_or_vm>",
+		Use:   "ready <node_name_or_id>",
 		Short: "Disable drain and re-enable scheduling on a Nomad worker node",
 		Args:  requireExactArg("un worker ready worker-01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -343,7 +343,7 @@ func newWorkerReadyCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			vmStore, _ := config.LoadVMStore()
-			node, _, err := resolveWorkerTarget(client, vmStore, args[0])
+			node, _, err := resolveWorkerTarget(client, vmStore, "ready", args[0])
 			if err != nil {
 				return err
 			}
@@ -368,7 +368,7 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 		yes             bool
 	)
 	cmd := &cobra.Command{
-		Use:     "rm <node_or_vm>",
+		Use:     "rm <node_name_or_id>",
 		Aliases: []string{"remove"},
 		Short:   "Drain, uninstall Nomad on the VPS, and purge a worker node from Master",
 		Args:    requireExactArg("un worker rm worker-01 -y"),
@@ -382,15 +382,8 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 			if isMixedMasterNode(spec, targetName) {
 				return fmt.Errorf("%q is a Nomad Master node; use `un master disable-worker` to remove worker scheduling instead of `un worker rm`", targetName)
 			}
-			if !yes {
-				ok, err := confirmPrompt(cmd, fmt.Sprintf("Remove worker node %q from cluster and uninstall Nomad on the VPS?", targetName))
-				if err != nil {
-					return err
-				}
-				if !ok {
-					_, _ = fmt.Fprintln(mustOut(cmd), "Cancelled.")
-					return nil
-				}
+			if vmErr := rejectBareVMAlias(nil, vmStore, "rm", targetName); vmErr != nil {
+				return vmErr
 			}
 
 			sess, err := tunnel.Open(cmd.Context(), spec)
@@ -403,9 +396,11 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			node, matchedVM, lookupErr := resolveWorkerTarget(client, vmStore, targetName)
-			if lookupErr != nil && !force {
-				return lookupErr
+			node, matchedVM, lookupErr := resolveWorkerTarget(client, vmStore, "rm", targetName)
+			if lookupErr != nil {
+				if isVMAliasError(lookupErr) || !force {
+					return lookupErr
+				}
 			}
 
 			nodeName := targetName
@@ -421,6 +416,16 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 				if full, _, infoErr := client.Nodes().Info(node.ID, nil); infoErr == nil && full != nil && len(full.HostVolumes) > 0 && !force {
 					return fmt.Errorf("node %s has stateful host_volumes configured; pass `--force` if you really intend to remove it", nodeName)
+				}
+			}
+			if !yes {
+				ok, err := confirmPrompt(cmd, fmt.Sprintf("Remove worker node %q from cluster and uninstall Nomad on the VPS?", nodeName))
+				if err != nil {
+					return err
+				}
+				if !ok {
+					_, _ = fmt.Fprintln(mustOut(cmd), "Cancelled.")
+					return nil
 				}
 			}
 
@@ -781,7 +786,7 @@ func isMixedMasterNode(spec *config.ContextSpec, name string) bool {
 	return false
 }
 
-func resolveWorkerTarget(client *api.Client, vmStore *config.VMStore, raw string) (*api.NodeListStub, *config.VMSpec, error) {
+func resolveWorkerTarget(client *api.Client, vmStore *config.VMStore, verb, raw string) (*api.NodeListStub, *config.VMSpec, error) {
 	target := strings.TrimSpace(raw)
 	node, err := provisioner.LookupNode(client, target)
 	if err == nil {
@@ -791,24 +796,52 @@ func resolveWorkerTarget(client *api.Client, vmStore *config.VMStore, raw string
 		}
 		return node, vm, nil
 	}
-	if vmStore != nil {
-		if vm := vmStore.VMs[target]; vm != nil {
-			if vm.NodeName != "" {
-				if n, nErr := provisioner.LookupNode(client, vm.NodeName); nErr == nil {
-					return n, vm, nil
-				}
-			}
-			if nodes, _, lErr := client.Nodes().List(nil); lErr == nil {
-				for _, n := range nodes {
-					if (vm.MeshIP != "" && n.Address == vm.MeshIP) || (vm.SSH.Host != "" && n.Address == vm.SSH.Host) {
-						return n, vm, nil
-					}
-				}
-			}
-			return nil, vm, err
-		}
+	if vmErr := rejectBareVMAlias(client, vmStore, verb, target); vmErr != nil {
+		return nil, nil, vmErr
 	}
 	return nil, nil, err
+}
+
+func rejectBareVMAlias(client *api.Client, vmStore *config.VMStore, verb, target string) error {
+	if vmStore == nil {
+		return nil
+	}
+	vm := vmStore.VMs[target]
+	if vm == nil {
+		return nil
+	}
+	if vm.HasRole("master") {
+		return fmt.Errorf("%q is a VM alias for Nomad Master (%s), not a worker node; use `un master disable-worker` or `un cluster destroy`", target, valueOrDash(vm.NodeName))
+	}
+	workerName := strings.TrimSpace(vm.NodeName)
+	if workerName == "" && client != nil {
+		if nodes, _, lErr := client.Nodes().List(nil); lErr == nil {
+			for _, n := range nodes {
+				if (vm.MeshIP != "" && n.Address == vm.MeshIP) || (vm.SSH.Host != "" && n.Address == vm.SSH.Host) {
+					workerName = n.Name
+					break
+				}
+			}
+		}
+	}
+	// Only block cleanly when target differs from Nomad node name (or when no client check has happened yet and NodeName is known).
+	if workerName != "" && !strings.EqualFold(workerName, target) {
+		return fmt.Errorf(
+			"%q is a VM alias in `un vm ls`, not a Nomad worker node name.\n  Please use the worker node name instead: `un worker %s %s` (list workers with `un worker ls`)",
+			target, verb, workerName,
+		)
+	}
+	if client != nil && workerName == "" {
+		return fmt.Errorf(
+			"%q is a VM alias (role=%s) in `un vm ls`, not an active Nomad worker node; use `un vm rm %s` to remove the VM from inventory",
+			target, vm.RoleSummary(), target,
+		)
+	}
+	return nil
+}
+
+func isVMAliasError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "is a VM alias")
 }
 
 func revertOrRemoveVM(st *config.VMStore, key string, rolesToDrop []string, removeVM, clearMesh bool) {

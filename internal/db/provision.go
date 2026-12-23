@@ -307,18 +307,35 @@ sudo docker exec -i %s psql -U %s -d postgres -v ON_ERROR_STOP=1 < %q
 	if err := config.SaveDbStore(st); err != nil {
 		return nil, err
 	}
+	vmName := opts.HostName
 	dbRoles := []string{"db"}
+	var ctxName, nodeName, regionVal string
+	envVal := opts.Env
 	if existingStore, lErr := config.LoadVMStore(); lErr == nil {
-		if ex := existingStore.VMs[opts.HostName]; ex != nil {
+		ex := existingStore.FindBySSHEndpoint(opts.Target.Host, opts.Target.Port, bindIP)
+		if ex == nil {
+			ex = existingStore.VMs[opts.HostName]
+		}
+		if ex != nil {
+			vmName = ex.Name
 			dbRoles = append(dbRoles, ex.Roles...)
+			ctxName = ex.Context
+			nodeName = ex.NodeName
+			regionVal = ex.Region
+			if envVal == "" {
+				envVal = ex.Env
+			}
 		}
 	}
 	_ = config.UpsertVM(&config.VMSpec{
-		Name:   opts.HostName,
-		SSH:    opts.Target,
-		Roles:  dbRoles,
-		Env:    opts.Env,
-		MeshIP: bindIP,
+		Name:     vmName,
+		SSH:      opts.Target,
+		Roles:    dbRoles,
+		NodeName: nodeName,
+		Context:  ctxName,
+		Env:      envVal,
+		Region:   regionVal,
+		MeshIP:   bindIP,
 	})
 
 	return &InitNodeResult{
