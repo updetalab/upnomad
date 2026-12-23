@@ -12,19 +12,20 @@ func TestTunnelStoreAndPickLocalPort(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("UN_CONFIG_DIR", tmp)
 
-	// Occupy 16432 to verify auto-increment picks 16433.
-	ln, err := net.Listen("tcp", "127.0.0.1:16432")
+	// Occupy an ephemeral port to verify PickLocalPort rejects it explicitly and skips it automatically.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	busyPort := ln.Addr().(*net.TCPAddr).Port
 
-	if _, err := PickLocalPort(16432, 16432, nil); err == nil {
+	if _, err := PickLocalPort(busyPort, busyPort, nil); err == nil {
 		t.Fatalf("expected busy explicit port to fail")
 	}
-	picked, err := PickLocalPort(16432, 0, nil)
-	if err != nil || picked <= 16432 {
-		t.Fatalf("expected PickLocalPort to skip 16432, got %d (%v)", picked, err)
+	picked, err := PickLocalPort(busyPort, 0, nil)
+	if err != nil || picked <= busyPort {
+		t.Fatalf("expected PickLocalPort to skip %d, got %d (%v)", busyPort, picked, err)
 	}
 
 	st := &TunnelStore{
