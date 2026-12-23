@@ -201,6 +201,9 @@ PG_ACTIVE=1`
 	if pg := parseVMProbeOutput("PG_ACTIVE=1\n"); strings.Join(pg.Roles, ",") != "db" {
 		t.Fatalf("expected [db] probe, got %+v", pg)
 	}
+	if !strings.Contains(vmProbeScript, "upnomad-postgres") || !strings.Contains(vmProbeScript, "/opt/upnomad/postgres/docker-compose.yml") {
+		t.Fatalf("vmProbeScript must detect Dockerized upnomad-postgres deployments")
+	}
 	if stock := parseVMProbeOutput("TS_IP=100.64.0.5\n"); strings.Join(stock.Roles, ",") != "stock" || stock.MeshIP != "100.64.0.5" {
 		t.Fatalf("expected [stock] probe, got %+v", stock)
 	}

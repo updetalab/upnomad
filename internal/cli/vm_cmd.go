@@ -369,7 +369,7 @@ if [ -f /etc/nomad.d/nomad.hcl ] && systemctl is-active --quiet nomad 2>/dev/nul
   echo ""
   echo "---NOMAD_HCL_END---"
 fi
-if systemctl is-active --quiet postgresql 2>/dev/null || [ -d /etc/postgresql ]; then
+if systemctl is-active --quiet postgresql 2>/dev/null || [ -d /etc/postgresql ] || [ -f /opt/upnomad/postgres/docker-compose.yml ] || (docker ps --filter name=^/upnomad-postgres$ --filter status=running -q 2>/dev/null || sudo -n docker ps --filter name=^/upnomad-postgres$ --filter status=running -q 2>/dev/null) | grep -q .; then
   echo "PG_ACTIVE=1"
 fi
 `
