@@ -73,8 +73,10 @@ un master disable-worker -y
 # 2. Join a second VPS (automatically inherits SSH key & Tailscale key from active context)
 un worker add ubuntu@203.0.113.11:20188 --name worker-01 --env prod --region jakarta
 
-# Optional: pre-register VM aliases in ~/.config/un/vms.yaml (auto-injects .pub key if needed)
-un vm register worker-02 ubuntu@203.0.113.12:20189 --env staging --copy-id
+# Optional: pre-register VM aliases in ~/.config/un/vms.yaml (auto-detects active roles & Tailscale IP)
+un vm register worker-02 ubuntu@203.0.113.12:20189 --env staging
+un vm sync                     # re-probe registered VMs if roles/IPs changed
+un vm set worker-02 --region jakarta
 un vm ls
 un worker add worker-02
 
