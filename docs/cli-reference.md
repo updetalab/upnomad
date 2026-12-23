@@ -93,6 +93,21 @@ un cluster destroy [--remove-vms] [-y]                     # uninstall Nomad on 
 
 ---
 
+## `un init`, `un deploy`, Lifecycle & `un caddy` (`v0.2`)
+
+```bash
+un init [--name app] [--image img] [--port 80] [--domain app.example.com] [--file un.yaml] [--force]
+un deploy [un.yaml | job.hcl] [--render-only] [--show-secrets] [--dry-run] [--bws-project-id UUID] [-y]
+un scale <job> <count> [--group <name>]
+un restart <job> [--alloc <id_or_prefix>] [--task <name>]
+un rollback <job> [--version N] [-y]
+un stop <job> [--purge] [-y]
+un caddy status [--vm <alias>] [--json]
+un caddy snippet [job | un.yaml] [--domain example.com --upstream 100.x:port]
+```
+
+---
+
 ## `un db` — Dedicated PostgreSQL VPS Hosts & Databases
 
 ```bash

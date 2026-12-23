@@ -48,6 +48,13 @@ func NewRootCmd() *cobra.Command {
 		newLogsCmd(opts),
 		newExecCmd(opts),
 		newUICmd(opts),
+		newInitCmd(opts),
+		newDeployCmd(opts),
+		newScaleCmd(opts),
+		newRestartCmd(opts),
+		newRollbackCmd(opts),
+		newStopCmd(opts),
+		newCaddyCmd(opts),
 	)
 	enforceSubcommandErrors(cmd)
 	return cmd

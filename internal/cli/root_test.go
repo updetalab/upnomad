@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -444,5 +446,104 @@ func TestWorkloadCommandsHelpAndValidation(t *testing.T) {
 	}
 	if _, _, err := runCLIForTest("ps", "a", "b"); err == nil || !strings.Contains(err.Error(), "unexpected extra argument(s)") {
 		t.Fatalf("expected extra arg error on `un ps a b`, got: %v", err)
+	}
+}
+
+func TestV02InitDeployRenderAndCaddySnippetOffline(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+	if err := config.SaveStore(&config.Store{
+		Current: "lab",
+		Contexts: map[string]*config.ContextSpec{
+			"lab": {
+				Name:       "lab",
+				Project:    "updeta",
+				Datacenter: "lab",
+				Env:        "staging",
+				Region:     "nat-lab",
+				MeshIP:     "100.110.126.112",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := t.TempDir()
+	manifestPath := filepath.Join(workDir, "un.yaml")
+	envPath := filepath.Join(workDir, ".env")
+
+	initOut, _, err := runCLIForTest(
+		"init",
+		"--name", "demo-app",
+		"--image", "nginx:1.27-alpine",
+		"--port", "8080",
+		"--domain", "demo.updeta.id",
+		"--file", manifestPath,
+	)
+	if err != nil || !strings.Contains(initOut, "Created "+manifestPath) {
+		t.Fatalf("`un init` failed: %q err=%v", initOut, err)
+	}
+
+	if err := os.WriteFile(envPath, []byte("SECRET_KEY=super-secret-value\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rawManifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedManifest := strings.Replace(string(rawManifest), "# env_file: .env", "env_file: .env", 1)
+	if err := os.WriteFile(manifestPath, []byte(updatedManifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	maskedHCL, _, err := runCLIForTest("deploy", manifestPath, "--render-only")
+	if err != nil {
+		t.Fatalf("`un deploy --render-only` failed: %v", err)
+	}
+	if !strings.Contains(maskedHCL, `"SECRET_KEY" = "***REDACTED***"`) || strings.Contains(maskedHCL, "super-secret-value") {
+		t.Fatalf("expected redacted .env secret in `--render-only`, got:\n%s", maskedHCL)
+	}
+
+	revealedHCL, _, err := runCLIForTest("deploy", manifestPath, "--render-only", "--show-secrets")
+	if err != nil {
+		t.Fatalf("`un deploy --render-only --show-secrets` failed: %v", err)
+	}
+	if !strings.Contains(revealedHCL, `"SECRET_KEY" = "super-secret-value"`) {
+		t.Fatalf("expected unmasked .env secret with `--show-secrets`, got:\n%s", revealedHCL)
+	}
+
+	snipFromYAML, _, err := runCLIForTest("caddy", "snippet", manifestPath)
+	if err != nil || !strings.Contains(snipFromYAML, "demo.updeta.id {") {
+		t.Fatalf("`un caddy snippet un.yaml` failed: %q err=%v", snipFromYAML, err)
+	}
+
+	snipOffline, _, err := runCLIForTest("caddy", "snippet", "--domain", "api.example.com", "--upstream", "100.107.61.39:24567")
+	if err != nil || !strings.Contains(snipOffline, "reverse_proxy 100.107.61.39:24567") {
+		t.Fatalf("`un caddy snippet --domain --upstream` failed: %q err=%v", snipOffline, err)
+	}
+
+	for _, pair := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"init", "--help"}, "--domain"},
+		{[]string{"deploy", "--help"}, "--render-only"},
+		{[]string{"scale", "--help"}, "<count>"},
+		{[]string{"restart", "--help"}, "--alloc"},
+		{[]string{"rollback", "--help"}, "--version"},
+		{[]string{"stop", "--help"}, "--purge"},
+		{[]string{"caddy", "--help"}, "snippet"},
+	} {
+		out, _, err := runCLIForTest(pair.args...)
+		if err != nil || !strings.Contains(out, pair.want) {
+			t.Fatalf("help check for %v failed: want %q got=%q err=%v", pair.args, pair.want, out, err)
+		}
+	}
+
+	if _, _, err := runCLIForTest("scale", "web-api"); err == nil || !strings.Contains(err.Error(), "<count>") {
+		t.Fatalf("expected missing <count> error on `un scale`, got: %v", err)
+	}
+	if _, _, err := runCLIForTest("stop"); err == nil || !strings.Contains(err.Error(), "<job>") {
+		t.Fatalf("expected missing <job> error on `un stop`, got: %v", err)
 	}
 }

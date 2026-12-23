@@ -34,16 +34,16 @@ Goal: full read-only & debugging suite from any directory.
 
 ---
 
-## `v0.2` — Declarative Deploy (`un.yaml` → Nomad)
+## `v0.2` — Declarative Deploy (`un.yaml` → Nomad) *(Implemented)*
 Goal: describe and deploy services without hand-authoring Nomad HCL.
 
-- [ ] `un init` (scaffolds `un.yaml` inheriting defaults from the active context).
-- [ ] `un.yaml` schema parser/validator and Nomad HCL compiler (`meta.project`, `env`/`region`/`node` constraints, `spread`, `mesh` host network, HTTP health checks, rolling `update` with `auto_revert`).
-- [ ] `un deploy [un.yaml | job.hcl]` with `--render-only`, `--dry-run`, and `-y`.
-- [ ] `prestart` lifecycle task support (e.g., database migrations before the main app starts).
-- [ ] Pluggable runtime secrets: `env_vars`, `env_file` (`.env`), and optional `bws` (Bitwarden Secrets Manager) integration.
-- [ ] Job lifecycle commands: `un scale`, `un restart`, `un rollback`, `un stop [--purge]`.
-- [ ] Ingress helpers: `un caddy status` and `un caddy snippet`.
+- [x] `un init` (scaffolds `un.yaml` inheriting defaults from the active context).
+- [x] `un.yaml` schema parser/validator and Nomad HCL compiler (`meta.project`, `env`/`region`/`node` constraints, `spread`, `mesh` host network, HTTP health checks, rolling `update` with `auto_revert`).
+- [x] `un deploy [un.yaml | job.hcl]` with `--render-only`, `--dry-run`, and `-y`.
+- [x] `prestart` lifecycle task support (e.g., database migrations before the main app starts).
+- [x] Pluggable runtime secrets: `env_vars`, `env_file` (`.env`), and optional `bws` (Bitwarden Secrets Manager) integration.
+- [x] Job lifecycle commands: `un scale`, `un restart`, `un rollback`, `un stop [--purge]`.
+- [x] Ingress helpers: `un caddy status` and `un caddy snippet`.
 
 ---
 
