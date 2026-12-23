@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/updetalab/upnomad/internal/config"
 )
 
 func runCLIForTest(args ...string) (string, string, error) {
@@ -96,4 +98,37 @@ func TestCLIUnknownSubcommandAndMissingArgsDifferentiation(t *testing.T) {
 			t.Fatalf("expected unexpected arg error on `un vm ls`, got: %v", err)
 		}
 	})
+}
+
+func TestCheckVMCollision(t *testing.T) {
+	st := &config.VMStore{
+		VMs: map[string]*config.VMSpec{
+			"dua": {
+				Name:    "dua",
+				Role:    "stock",
+				Context: "lab",
+				SSH:     config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
+				MeshIP:  "100.107.61.39",
+			},
+		},
+	}
+
+	if err := checkVMCollision(st, "dua", config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250}, "", false); err == nil ||
+		!strings.Contains(err.Error(), `VM alias "dua" is already registered`) {
+		t.Fatalf("expected duplicate alias error, got: %v", err)
+	}
+
+	if err := checkVMCollision(st, "tiga", config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250}, "", false); err == nil ||
+		!strings.Contains(err.Error(), `already registered under alias "dua"`) {
+		t.Fatalf("expected duplicate SSH endpoint error, got: %v", err)
+	}
+
+	if err := checkVMCollision(st, "tiga", config.SSHTarget{User: "ubuntu", Host: "10.0.0.5", Port: 22}, "100.107.61.39", false); err == nil ||
+		!strings.Contains(err.Error(), `mesh IP 100.107.61.39 is already registered under alias "dua"`) {
+		t.Fatalf("expected duplicate mesh IP error, got: %v", err)
+	}
+
+	if err := checkVMCollision(st, "dua", config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250}, "100.107.61.39", true); err != nil {
+		t.Fatalf("expected --force to bypass collision check, got: %v", err)
+	}
 }

@@ -33,6 +33,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 		env     string
 		region  string
 		copyID  bool
+		force   bool
 	)
 	cmd := &cobra.Command{
 		Use:     "register <name> <user@host[:port]>",
@@ -65,6 +66,13 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			vmStore, err := config.LoadVMStore()
+			if err != nil {
+				return err
+			}
+			if err := checkVMCollision(vmStore, name, target, "", force); err != nil {
+				return err
+			}
 
 			prog := newStepProgress(cmd.ErrOrStderr())
 			var opErr error
@@ -91,6 +99,10 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 				if strings.HasPrefix(ip, "100.") {
 					meshIP = ip
 				}
+			}
+			if err := checkVMCollision(vmStore, name, target, meshIP, force); err != nil {
+				opErr = err
+				return err
 			}
 
 			ctxName := ""
@@ -124,6 +136,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&env, "env", "", "Optional environment label")
 	cmd.Flags().StringVar(&region, "region", "", "Optional region label")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password without prompting")
+	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing VM alias or allow registering a duplicate IP/endpoint")
 	return cmd
 }
 
@@ -260,4 +273,56 @@ func newVMSSHCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "Override SSH port (takes precedence over saved alias or :PORT in target)")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "Override SSH private key path")
 	return cmd
+}
+
+func checkVMCollision(st *config.VMStore, name string, target config.SSHTarget, meshIP string, force bool) error {
+	if force || st == nil || len(st.VMs) == 0 {
+		return nil
+	}
+	if existing, ok := st.VMs[name]; ok && existing != nil {
+		return fmt.Errorf(
+			"VM alias %q is already registered (%s, role=%s, context=%s); pass `--force` to overwrite it, or choose a different alias",
+			name, formatSSHEndpoint(existing.SSH), valueOrDash(existing.Role), valueOrDash(existing.Context),
+		)
+	}
+
+	names := make([]string, 0, len(st.VMs))
+	for k := range st.VMs {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	for _, otherName := range names {
+		vm := st.VMs[otherName]
+		if vm == nil || otherName == name {
+			continue
+		}
+		if target.Host != "" && strings.EqualFold(vm.SSH.Host, target.Host) && effectivePort(vm.SSH.Port) == effectivePort(target.Port) {
+			return fmt.Errorf(
+				"SSH endpoint %s is already registered under alias %q (role=%s, context=%s); pass `--force` to register a duplicate alias or remove it via `un vm rm %s`",
+				formatSSHEndpoint(target), otherName, valueOrDash(vm.Role), valueOrDash(vm.Context), otherName,
+			)
+		}
+		if meshIP != "" && vm.MeshIP == meshIP {
+			return fmt.Errorf(
+				"host mesh IP %s is already registered under alias %q (%s); pass `--force` to register a duplicate alias",
+				meshIP, otherName, formatSSHEndpoint(vm.SSH),
+			)
+		}
+	}
+	return nil
+}
+
+func effectivePort(p int) int {
+	if p <= 0 {
+		return 22
+	}
+	return p
+}
+
+func formatSSHEndpoint(t config.SSHTarget) string {
+	if t.Port > 0 {
+		return fmt.Sprintf("%s:%d", t.Destination(), t.Port)
+	}
+	return t.Destination()
 }
