@@ -514,7 +514,7 @@ func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
 			prog.Step(stepIdx, total, "Cleaning local PKI, vms.yaml & context")
 			if mStore != nil {
 				for name, m := range mStore.VMs {
-					if m != nil && m.Context == spec.Name && (m.Role == "worker" || m.Role == "master") {
+					if m != nil && m.Context == spec.Name && (m.Role == "worker" || config.IsMasterRole(m.Role)) {
 						delete(mStore.VMs, name)
 					}
 				}
@@ -693,7 +693,7 @@ func isMixedMasterNode(spec *config.ContextSpec, name string) bool {
 		return false
 	}
 	for _, vm := range store.VMs {
-		if vm == nil || vm.Role != "master" {
+		if vm == nil || !config.IsMasterRole(vm.Role) {
 			continue
 		}
 		if spec != nil && spec.Name != "" && vm.Context != "" && vm.Context != spec.Name {

@@ -459,10 +459,14 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 	if err := config.SaveStore(st); err != nil {
 		return nil, err
 	}
+	role := "master"
+	if opts.WithWorker {
+		role = "master+worker"
+	}
 	if err := config.UpsertVM(&config.VMSpec{
 		Name:    opts.NodeName,
 		SSH:     sshCopy,
-		Role:    "master",
+		Role:    role,
 		Context: opts.ContextName,
 		Env:     opts.Env,
 		Region:  opts.Region,
@@ -798,7 +802,7 @@ func resolveMasterToggleParams(opts MasterWorkerOptions) (MasterOptions, string,
 	if nodeName == "" {
 		if store, err := config.LoadVMStore(); err == nil {
 			for _, vm := range store.VMs {
-				if vm != nil && vm.Context == opts.MasterContext.Name && vm.Role == "master" {
+				if vm != nil && vm.Context == opts.MasterContext.Name && config.IsMasterRole(vm.Role) {
 					nodeName = vm.Name
 					break
 				}
@@ -924,6 +928,7 @@ systemctl is-active --quiet nomad
 
 	if store, loadErr := config.LoadVMStore(); loadErr == nil {
 		if vm, ok := store.VMs[mOpts.NodeName]; ok && vm != nil {
+			vm.Role = "master+worker"
 			vm.Env = opts.Env
 			vm.Region = opts.Region
 			_ = config.SaveVMStore(store)
@@ -993,6 +998,7 @@ func DisableMasterWorker(ctx context.Context, runner sshx.Runner, client *api.Cl
 
 	if store, loadErr := config.LoadVMStore(); loadErr == nil {
 		if vm, ok := store.VMs[mOpts.NodeName]; ok && vm != nil {
+			vm.Role = "master"
 			vm.Env = ""
 			vm.Region = ""
 			_ = config.SaveVMStore(store)

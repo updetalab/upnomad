@@ -13,11 +13,21 @@ import (
 type VMSpec struct {
 	Name    string    `yaml:"-" json:"name"`
 	SSH     SSHTarget `yaml:"ssh" json:"ssh"`
-	Role    string    `yaml:"role,omitempty" json:"role,omitempty"` // stock | master | worker | db
+	Role    string    `yaml:"role,omitempty" json:"role,omitempty"` // stock | master | master+worker | worker | db
 	Context string    `yaml:"context,omitempty" json:"context,omitempty"`
 	Env     string    `yaml:"env,omitempty" json:"env,omitempty"`
 	Region  string    `yaml:"region,omitempty" json:"region,omitempty"`
 	MeshIP  string    `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
+}
+
+// IsMasterRole reports whether a VM role includes Nomad Server (Master) responsibilities.
+func IsMasterRole(role string) bool {
+	return role == "master" || role == "master+worker"
+}
+
+// IsWorkerRole reports whether a VM role includes Nomad Client (Worker) scheduling.
+func IsWorkerRole(role string) bool {
+	return role == "worker" || role == "master+worker"
 }
 
 // VMStore represents ~/.config/un/vms.yaml.

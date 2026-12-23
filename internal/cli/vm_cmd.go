@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strconv"
@@ -19,6 +20,7 @@ func newVMCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.AddCommand(
 		newVMRegisterCmd(rootOpts),
 		newVMLsCmd(),
+		newVMSyncCmd(),
 		newVMRmCmd(),
 		newVMSSHCmd(rootOpts),
 	)
@@ -92,17 +94,23 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 
-			prog.Step(2, 2, fmt.Sprintf("Detecting mesh IP & saving VM alias %q", name))
-			meshIP := ""
-			if out, tsErr := cli.Run(cmd.Context(), "tailscale ip -4 2>/dev/null | head -n1 || true"); tsErr == nil {
-				ip := strings.TrimSpace(out)
-				if strings.HasPrefix(ip, "100.") {
-					meshIP = ip
-				}
-			}
+			prog.Step(2, 2, fmt.Sprintf("Inspecting host role & saving VM alias %q", name))
+			probe, _ := probeVMState(cmd.Context(), cli)
+			meshIP := probe.MeshIP
 			if err := checkVMCollision(vmStore, name, target, meshIP, force); err != nil {
 				opErr = err
 				return err
+			}
+
+			detectedRole := role
+			if !cmd.Flags().Changed("role") {
+				detectedRole = probe.Role
+			}
+			if !cmd.Flags().Changed("env") && env == "" && probe.Env != "" {
+				env = probe.Env
+			}
+			if !cmd.Flags().Changed("region") && region == "" && probe.Region != "" {
+				region = probe.Region
 			}
 
 			ctxName := ""
@@ -112,7 +120,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			if err := config.UpsertVM(&config.VMSpec{
 				Name:    name,
 				SSH:     target,
-				Role:    role,
+				Role:    detectedRole,
 				Context: ctxName,
 				Env:     env,
 				Region:  region,
@@ -122,17 +130,25 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			prog.Finish(nil)
-			_, _ = fmt.Fprintf(
-				mustOut(cmd),
-				"Registered VM %q (%s) — ready for `un master init %s`, `un worker add %s`, or `un db init-node %s`\n",
-				name, target.Destination(), name, name, name,
-			)
+			if detectedRole == "stock" {
+				_, _ = fmt.Fprintf(
+					mustOut(cmd),
+					"Registered VM %q (%s, role=stock) — ready for `un master init %s`, `un worker add %s`, or `un db init-node %s`\n",
+					name, target.Destination(), name, name, name,
+				)
+			} else {
+				_, _ = fmt.Fprintf(
+					mustOut(cmd),
+					"Registered VM %q (%s, detected role=%s) in ~/.config/un/vms.yaml\n",
+					name, target.Destination(), detectedRole,
+				)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port (overrides :PORT in <user@host[:port]> if both are specified)")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path (defaults to active context / ~/.ssh/id_ed25519)")
-	cmd.Flags().StringVar(&role, "role", "stock", "Intended role (stock | master | worker | db)")
+	cmd.Flags().StringVar(&role, "role", "", "Override detected role (stock | master | master+worker | worker | db; auto-detected when omitted)")
 	cmd.Flags().StringVar(&env, "env", "", "Optional environment label")
 	cmd.Flags().StringVar(&region, "region", "", "Optional region label")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password without prompting")
@@ -198,7 +214,7 @@ func newVMLsCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (stock | master | worker | db)")
+	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (stock | master | master+worker | worker | db)")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
@@ -325,4 +341,236 @@ func formatSSHEndpoint(t config.SSHTarget) string {
 		return fmt.Sprintf("%s:%d", t.Destination(), t.Port)
 	}
 	return t.Destination()
+}
+
+type vmProbeResult struct {
+	MeshIP string
+	Role   string
+	Env    string
+	Region string
+}
+
+const vmProbeScript = `set +e
+ts_ip=$(tailscale ip -4 2>/dev/null | head -n1 || true)
+echo "TS_IP=${ts_ip}"
+if [ -f /etc/nomad.d/nomad.hcl ] && systemctl is-active --quiet nomad 2>/dev/null; then
+  echo "NOMAD_ACTIVE=1"
+  echo "---NOMAD_HCL_BEGIN---"
+  cat /etc/nomad.d/nomad.hcl 2>/dev/null || true
+  echo ""
+  echo "---NOMAD_HCL_END---"
+elif systemctl is-active --quiet postgresql 2>/dev/null || [ -d /etc/postgresql ]; then
+  echo "PG_ACTIVE=1"
+fi
+`
+
+func probeVMState(ctx context.Context, runner sshx.Runner) (vmProbeResult, error) {
+	out, err := runner.Run(ctx, vmProbeScript)
+	if err != nil && strings.TrimSpace(out) == "" {
+		return vmProbeResult{Role: "stock"}, err
+	}
+	return parseVMProbeOutput(out), nil
+}
+
+func parseVMProbeOutput(out string) vmProbeResult {
+	res := vmProbeResult{Role: "stock"}
+	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+
+	var (
+		nomadActive bool
+		pgActive    bool
+		inHCL       bool
+		hclLines    []string
+	)
+	for _, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		switch {
+		case trimmed == "---NOMAD_HCL_BEGIN---":
+			inHCL = true
+			continue
+		case trimmed == "---NOMAD_HCL_END---":
+			inHCL = false
+			continue
+		case inHCL:
+			hclLines = append(hclLines, raw)
+			continue
+		case strings.HasPrefix(trimmed, "TS_IP="):
+			ip := strings.TrimSpace(strings.TrimPrefix(trimmed, "TS_IP="))
+			if strings.HasPrefix(ip, "100.") {
+				res.MeshIP = ip
+			}
+		case trimmed == "NOMAD_ACTIVE=1":
+			nomadActive = true
+		case trimmed == "PG_ACTIVE=1":
+			pgActive = true
+		}
+	}
+
+	if nomadActive {
+		srv, cli, env, reg := parseNomadHCLRole(strings.Join(hclLines, "\n"))
+		res.Env = env
+		res.Region = reg
+		switch {
+		case srv && cli:
+			res.Role = "master+worker"
+		case srv:
+			res.Role = "master"
+		case cli:
+			res.Role = "worker"
+		}
+		return res
+	}
+	if pgActive {
+		res.Role = "db"
+	}
+	return res
+}
+
+func parseNomadHCLRole(hcl string) (serverEnabled, clientEnabled bool, env, region string) {
+	section := ""
+	depth := 0
+	inMeta := false
+
+	for _, raw := range strings.Split(hcl, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if depth == 0 {
+			switch {
+			case strings.HasPrefix(line, "server") && strings.Contains(line, "{"):
+				section = "server"
+				depth = 1
+				continue
+			case strings.HasPrefix(line, "client") && strings.Contains(line, "{"):
+				section = "client"
+				depth = 1
+				inMeta = false
+				continue
+			}
+		}
+		if section == "client" && depth == 1 && strings.HasPrefix(line, "meta") && strings.Contains(line, "{") {
+			inMeta = true
+			depth = 2
+			continue
+		}
+
+		opens := strings.Count(line, "{")
+		closes := strings.Count(line, "}")
+		if section == "server" && depth == 1 {
+			if isHCLEnabledTrue(line) {
+				serverEnabled = true
+			}
+		} else if section == "client" && depth == 1 {
+			if isHCLEnabledTrue(line) {
+				clientEnabled = true
+			}
+		} else if section == "client" && inMeta {
+			if k, v, ok := parseHCLStringKV(line); ok {
+				switch k {
+				case "env":
+					env = v
+				case "region":
+					region = v
+				}
+			}
+		}
+
+		depth += opens - closes
+		if depth <= 1 {
+			inMeta = false
+		}
+		if depth <= 0 {
+			section = ""
+			depth = 0
+			inMeta = false
+		}
+	}
+	return serverEnabled, clientEnabled, env, region
+}
+
+func isHCLEnabledTrue(line string) bool {
+	parts := strings.SplitN(line, "=", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	return strings.TrimSpace(parts[0]) == "enabled" && strings.TrimSpace(parts[1]) == "true"
+}
+
+func parseHCLStringKV(line string) (string, string, bool) {
+	parts := strings.SplitN(line, "=", 2)
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	k := strings.TrimSpace(parts[0])
+	v := strings.Trim(strings.TrimSpace(parts[1]), `"`)
+	return k, v, k != ""
+}
+
+func newVMSyncCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "sync [vm_alias]",
+		Short: "Probe registered VMs via SSH and sync ROLE, MESH_IP, ENV, and REGION in ~/.config/un/vms.yaml",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := config.LoadVMStore()
+			if err != nil {
+				return err
+			}
+			var names []string
+			if len(args) == 1 {
+				name := strings.TrimSpace(args[0])
+				if _, ok := st.VMs[name]; !ok {
+					return fmt.Errorf("VM %q not found in vms.yaml", name)
+				}
+				names = []string{name}
+			} else {
+				for k, vm := range st.VMs {
+					if vm != nil {
+						names = append(names, k)
+					}
+				}
+				sort.Strings(names)
+			}
+			if len(names) == 0 {
+				_, _ = fmt.Fprintln(mustOut(cmd), "No VMs registered in ~/.config/un/vms.yaml.")
+				return nil
+			}
+
+			prog := newStepProgress(cmd.ErrOrStderr())
+			total := len(names)
+			out := mustOut(cmd)
+			for i, name := range names {
+				vm := st.VMs[name]
+				prog.Step(i+1, total, fmt.Sprintf("Syncing %s (%s)", name, vm.SSH.Destination()))
+				probe, probeErr := probeVMState(cmd.Context(), &sshx.CLI{Target: vm.SSH})
+				if probeErr != nil {
+					prog.Finish(probeErr)
+					return fmt.Errorf("sync %q: %w", name, probeErr)
+				}
+				vm.Role = probe.Role
+				if probe.MeshIP != "" {
+					vm.MeshIP = probe.MeshIP
+				}
+				if probe.Env != "" {
+					vm.Env = probe.Env
+				} else if !config.IsWorkerRole(vm.Role) {
+					vm.Env = ""
+				}
+				if probe.Region != "" {
+					vm.Region = probe.Region
+				} else if !config.IsWorkerRole(vm.Role) {
+					vm.Region = ""
+				}
+				_, _ = fmt.Fprintf(out, "%s: role=%s mesh=%s env=%s region=%s\n",
+					name, valueOrDash(vm.Role), valueOrDash(vm.MeshIP), valueOrDash(vm.Env), valueOrDash(vm.Region))
+			}
+			if err := config.SaveVMStore(st); err != nil {
+				prog.Finish(err)
+				return err
+			}
+			prog.Finish(nil)
+			return nil
+		},
+	}
 }

@@ -132,3 +132,70 @@ func TestCheckVMCollision(t *testing.T) {
 		t.Fatalf("expected --force to bypass collision check, got: %v", err)
 	}
 }
+
+func TestParseVMProbeOutput(t *testing.T) {
+	masterOut := `TS_IP=100.110.126.112
+NOMAD_ACTIVE=1
+---NOMAD_HCL_BEGIN---
+datacenter = "lab"
+server {
+  enabled = true
+  bootstrap_expect = 1
+}
+client {
+  enabled = false
+}
+---NOMAD_HCL_END---`
+	m := parseVMProbeOutput(masterOut)
+	if m.Role != "master" || m.MeshIP != "100.110.126.112" {
+		t.Fatalf("expected master probe, got %+v", m)
+	}
+
+	workerOut := `TS_IP=100.107.61.39
+NOMAD_ACTIVE=1
+---NOMAD_HCL_BEGIN---
+client {
+  enabled = true
+  host_network "mesh" {
+    interface = "tailscale0"
+  }
+  meta {
+    env    = "staging"
+    region = "nat-lab"
+  }
+}
+---NOMAD_HCL_END---`
+	w := parseVMProbeOutput(workerOut)
+	if w.Role != "worker" || w.Env != "staging" || w.Region != "nat-lab" || w.MeshIP != "100.107.61.39" {
+		t.Fatalf("expected worker probe with metadata, got %+v", w)
+	}
+
+	mixedOut := `TS_IP=100.64.0.99
+NOMAD_ACTIVE=1
+---NOMAD_HCL_BEGIN---
+server {
+  enabled = true
+}
+client {
+  enabled = true
+  meta {
+    env    = "prod"
+    region = "id-jkt"
+  }
+  reserved {
+    memory = 384
+  }
+}
+---NOMAD_HCL_END---`
+	mx := parseVMProbeOutput(mixedOut)
+	if mx.Role != "master+worker" || mx.Env != "prod" || mx.Region != "id-jkt" {
+		t.Fatalf("expected master+worker probe, got %+v", mx)
+	}
+
+	if pg := parseVMProbeOutput("PG_ACTIVE=1\n"); pg.Role != "db" {
+		t.Fatalf("expected db probe, got %+v", pg)
+	}
+	if stock := parseVMProbeOutput("TS_IP=100.64.0.5\n"); stock.Role != "stock" || stock.MeshIP != "100.64.0.5" {
+		t.Fatalf("expected stock probe, got %+v", stock)
+	}
+}
