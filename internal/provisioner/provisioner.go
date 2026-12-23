@@ -51,6 +51,7 @@ type MasterOptions struct {
 	Env              string
 	Region           string
 	ForceSpecs       bool
+	Force            bool
 	DryRun           bool
 	ForcePKI         bool
 	SaveTailscaleKey bool
@@ -70,6 +71,7 @@ type WorkerOptions struct {
 	Region           string
 	SwapMB           int
 	NomadVersion     string
+	Force            bool
 	DryRun           bool
 	OnStep           func(step, total int, label string)
 }
@@ -315,6 +317,9 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 	if opts.WithWorker {
 		totalSteps = 7
 	}
+	if err := ensureNomadNotAlreadyProvisioned(ctx, runner, opts.Target, "master", opts.Force || opts.ForcePKI); err != nil {
+		return nil, err
+	}
 	if opts.WithWorker {
 		specs, specErr := InspectHostSpecs(ctx, runner)
 		if specErr != nil {
@@ -543,6 +548,9 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 	if opts.MasterContext.ClusterDir == "" {
 		return nil, fmt.Errorf("context %q has no cluster_dir / CA key to sign worker mTLS certs", opts.MasterContext.Name)
 	}
+	if err := ensureNomadNotAlreadyProvisioned(ctx, runner, opts.Target, "worker", opts.Force); err != nil {
+		return nil, err
+	}
 
 	pkiDir := filepath.Join(opts.MasterContext.ClusterDir, "pki")
 	caCert, err := os.ReadFile(filepath.Join(pkiDir, "ca.pem"))
@@ -756,6 +764,42 @@ func lastNonEmptyLine(s string) string {
 		}
 	}
 	return ""
+}
+
+func ensureNomadNotAlreadyProvisioned(ctx context.Context, runner sshx.Runner, target config.SSHTarget, targetRole string, force bool) error {
+	if force {
+		return nil
+	}
+	if st, err := config.LoadVMStore(); err == nil {
+		if vm := st.FindBySSHEndpoint(target.Host, target.Port, ""); vm != nil {
+			if targetRole == "worker" && vm.HasRole("master") {
+				return fmt.Errorf(
+					"VM %q (%s) is already a Nomad Master; use `un master enable-worker` (requires >= 2 GB RAM) to schedule workloads on it, or pass `--force` to override",
+					vm.Name, target.Destination(),
+				)
+			}
+			if targetRole == "worker" && vm.HasRole("worker") {
+				return fmt.Errorf(
+					"VM %q (%s) is already provisioned as Nomad Worker %q (one VM runs only one worker agent); pass `--force` to re-provision it",
+					vm.Name, target.Destination(), vm.NodeName,
+				)
+			}
+			if targetRole == "master" && (vm.HasRole("master") || vm.HasRole("worker")) {
+				return fmt.Errorf(
+					"VM %q (%s) already has Nomad provisioned (roles=%s); pass `--force` to re-provision it",
+					vm.Name, target.Destination(), vm.RoleSummary(),
+				)
+			}
+		}
+	}
+	out, err := runner.Run(ctx, `if systemctl is-active --quiet nomad 2>/dev/null || [ -f /etc/nomad.d/nomad.hcl ]; then echo "NOMAD_PRESENT=1"; fi`)
+	if err == nil && strings.Contains(out, "NOMAD_PRESENT=1") {
+		return fmt.Errorf(
+			"Nomad is already installed/active on %s (one VM runs at most one Nomad agent); pass `--force` to re-provision/overwrite it",
+			target.Destination(),
+		)
+	}
+	return nil
 }
 
 // MasterWorkerOptions configures toggling worker (client) scheduling on an existing Master node.

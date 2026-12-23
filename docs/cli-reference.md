@@ -66,7 +66,7 @@ un master disable-worker [-y] [--dry-run]
 un master ls [-v] [--json]
 
 # Worker (Nomad client) commands (target Nomad node name/ID; SSH resolved via vms.yaml)
-un worker add <user@host[:port]|vm_alias> [--name worker-01] [--env staging] [--region nat-lab] [--dry-run]
+un worker add <user@host[:port]|vm_alias> [--name worker-01] [--env staging] [--region nat-lab] [--force] [--dry-run]
 un worker ls [-v] [--json]
 un worker drain <node_name_or_id> [--deadline 2m] [-y]
 un worker ready <node_name_or_id>

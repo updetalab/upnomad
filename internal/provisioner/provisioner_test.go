@@ -12,10 +12,11 @@ import (
 )
 
 type fakeSSHRunner struct {
-	tailscaleIP string
-	specsOut    string
-	scripts     []string
-	uploads     map[string]string
+	tailscaleIP  string
+	specsOut     string
+	nomadPresent bool
+	scripts      []string
+	uploads      map[string]string
 }
 
 func (f *fakeSSHRunner) Run(_ context.Context, script string) (string, error) {
@@ -24,6 +25,12 @@ func (f *fakeSSHRunner) Run(_ context.Context, script string) (string, error) {
 
 func (f *fakeSSHRunner) RunCmd(_ context.Context, _ string, stdin string) (string, error) {
 	f.scripts = append(f.scripts, stdin)
+	if strings.Contains(stdin, "NOMAD_PRESENT=1") {
+		if f.nomadPresent {
+			return "NOMAD_PRESENT=1\n", nil
+		}
+		return "", nil
+	}
 	if strings.Contains(stdin, "MemTotal:") && strings.Contains(stdin, "nproc") {
 		if f.specsOut != "" {
 			return f.specsOut, nil
@@ -128,6 +135,41 @@ func TestProvisionMasterAndWorkerNATFlow(t *testing.T) {
 	if !strings.Contains(joined, "rm -rf /etc/nomad.d /opt/nomad") || !strings.Contains(joined, "tailscale logout") {
 		t.Fatalf("expected uninstall + tailscale logout scripts, got:\n%s", joined)
 	}
+
+	// Re-running ProvisionWorker on the same VM without --force must fail fast.
+	_, dupErr := ProvisionWorker(context.Background(), workerRunner, WorkerOptions{
+		MasterContext:    active,
+		NodeName:         "worker-01",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.4", Port: 22146},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+	})
+	if dupErr == nil || !strings.Contains(dupErr.Error(), "already provisioned as Nomad Worker") {
+		t.Fatalf("expected duplicate worker rejection without --force, got: %v", dupErr)
+	}
+	// Passing Force: true overrides cleanly.
+	if _, err := ProvisionWorker(context.Background(), workerRunner, WorkerOptions{
+		MasterContext:    active,
+		NodeName:         "worker-01",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.4", Port: 22146},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+		Force:            true,
+	}); err != nil {
+		t.Fatalf("expected Force: true to re-provision worker cleanly, got: %v", err)
+	}
+
+	liveRunner := &fakeSSHRunner{tailscaleIP: "100.64.0.88", nomadPresent: true}
+	_, liveErr := ProvisionWorker(context.Background(), liveRunner, WorkerOptions{
+		MasterContext:    active,
+		NodeName:         "worker-unlisted",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.99", Port: 22},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+	})
+	if liveErr == nil || !strings.Contains(liveErr.Error(), "already installed/active") {
+		t.Fatalf("expected live SSH NOMAD_PRESENT rejection, got: %v", liveErr)
+	}
 }
 
 func TestValidateMixedMasterSpecsAndToggle(t *testing.T) {
@@ -154,8 +196,8 @@ func TestValidateMixedMasterSpecsAndToggle(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "insufficient Master VPS specs") {
 		t.Fatalf("expected insufficient specs error on 956MB master, got %v", err)
 	}
-	if len(lowRunner.scripts) != 1 {
-		t.Fatalf("expected fast fail after spec inspection only, ran %d scripts", len(lowRunner.scripts))
+	if len(lowRunner.scripts) != 2 {
+		t.Fatalf("expected fast fail after preflight checks only, ran %d scripts", len(lowRunner.scripts))
 	}
 
 	// 2. Forcing mixed mode on 1 GB should succeed and issue a cert containing client.global.nomad SAN.

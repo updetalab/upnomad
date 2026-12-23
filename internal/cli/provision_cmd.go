@@ -118,6 +118,7 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				Env:              masterEnv,
 				Region:           masterRegion,
 				ForceSpecs:       forceSpecs,
+				Force:            forceSpecs,
 				DryRun:           dryRun,
 				ForcePKI:         forcePKI,
 				OnStep:           onStep,
@@ -163,7 +164,7 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&withWorker, "with-worker", false, "Also enable Nomad Worker (client + Docker) on this Master VPS (requires >= 1800 MB RAM)")
 	cmd.Flags().StringVar(&env, "env", "staging", "Node metadata env label when --with-worker is set")
 	cmd.Flags().StringVar(&region, "region", "default", "Node metadata region label when --with-worker is set")
-	cmd.Flags().BoolVar(&forceSpecs, "force", false, "Allow --with-worker even if VPS RAM/CPU is below recommended minimum")
+	cmd.Flags().BoolVar(&forceSpecs, "force", false, "Allow --with-worker on low-spec VPS or re-provision an existing Nomad host")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered nomad.hcl without touching the VPS")
 	cmd.Flags().BoolVar(&forcePKI, "force-pki", false, "Regenerate CA certificate even if one already exists")
@@ -334,6 +335,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 		region       string
 		swapMB       int
 		nomadVersion string
+		force        bool
 		copyID       bool
 		dryRun       bool
 	)
@@ -402,6 +404,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 				Region:           region,
 				SwapMB:           swapMB,
 				NomadVersion:     nomadVersion,
+				Force:            force,
 				DryRun:           dryRun,
 				OnStep:           onStep,
 			})
@@ -435,6 +438,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&region, "region", "nat-lab", "Nomad node meta.region")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
 	cmd.Flags().StringVar(&nomadVersion, "nomad-version", provisioner.DefaultNomadVersion, "HashiCorp Nomad version to install")
+	cmd.Flags().BoolVar(&force, "force", false, "Re-provision even if Nomad is already installed/active on this VM")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered nomad.hcl without touching the VPS")
 	return cmd
