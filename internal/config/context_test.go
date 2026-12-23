@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,40 @@ func TestParseSSHTarget(t *testing.T) {
 	}
 	if override.Port != 2222 || override.KeyPath != "/tmp/key" {
 		t.Fatalf("unexpected override: %+v", override)
+	}
+
+	if _, err := ParseSSHTarget("ubuntu@38.101.58.118:20187", 0, "/tmp/nonexistent-upnomad-key.pub"); err == nil || !strings.Contains(err.Error(), "private key") {
+		t.Fatalf("expected .pub rejection when private key is missing, got: %v", err)
+	}
+
+	// Verify .pub automatically resolves to sibling private key when it exists, and alias/context inheritance works.
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+	privKey := filepath.Join(tmp, "my_vm")
+	if err := os.WriteFile(privKey, []byte("PRIVATE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(privKey+".pub", []byte("PUBLIC"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fromPub, err := ParseSSHTarget("my-alias", 0, privKey+".pub")
+	if err != nil || fromPub.KeyPath != privKey || fromPub.Port != 0 {
+		t.Fatalf("expected .pub auto-resolve and port=0 passthrough, got %+v (%v)", fromPub, err)
+	}
+
+	if err := UpsertVM(&VMSpec{
+		Name:   "worker01",
+		SSH:    SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
+		Role:   "stock",
+		Env:    "staging",
+		Region: "eu",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := &ContextSpec{Name: "lab", SSH: &SSHTarget{KeyPath: privKey}, TailscaleKey: "tskey-auth-saved"}
+	resolved, saved, err := ResolveSSHTarget("worker01", 0, "", ctx)
+	if err != nil || saved == nil || resolved.Host != "217.217.46.171" || resolved.Port != 20250 || resolved.KeyPath != privKey {
+		t.Fatalf("unexpected ResolveSSHTarget(alias): %+v saved=%+v err=%v", resolved, saved, err)
 	}
 }
 

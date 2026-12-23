@@ -15,14 +15,29 @@ type fakeSSHRunner struct {
 }
 
 func (f *fakeSSHRunner) Run(_ context.Context, script string) (string, error) {
-	f.scripts = append(f.scripts, script)
-	if strings.Contains(script, "tailscale up") {
+	return f.RunCmd(context.Background(), "bash -se", script)
+}
+
+func (f *fakeSSHRunner) RunCmd(_ context.Context, _ string, stdin string) (string, error) {
+	f.scripts = append(f.scripts, stdin)
+	if strings.Contains(stdin, "tailscale ip -4") && !strings.Contains(stdin, "tailscale up") {
+		// Simulate Tailscale already active only when tailscaleIP == "100.64.0.12"
+		if f.tailscaleIP == "100.64.0.12" {
+			return f.tailscaleIP + "\n", nil
+		}
+		return "", nil
+	}
+	if strings.Contains(stdin, "tailscale up") {
 		return f.tailscaleIP + "\n", nil
 	}
-	if strings.Contains(script, "nomad acl bootstrap") {
+	if strings.Contains(stdin, "nomad acl bootstrap") {
 		return "Accessor ID  = 11111111-1111-1111-1111-111111111111\nSecret ID    = 22222222-2222-2222-2222-222222222222\n", nil
 	}
 	return "", nil
+}
+
+func (f *fakeSSHRunner) Interactive(_ context.Context, _ string) error {
+	return nil
 }
 
 func (f *fakeSSHRunner) Upload(_ context.Context, remotePath, _ string, data []byte) error {
@@ -86,7 +101,21 @@ func TestProvisionMasterAndWorkerNATFlow(t *testing.T) {
 		t.Fatalf("expected worker to dial master 100.64.0.10:4647, got %q", wRes.MasterRPC)
 	}
 	wHCL := workerRunner.uploads["/etc/nomad.d/nomad.hcl"]
-	if !strings.Contains(wHCL, `servers = ["100.64.0.10:4647"]`) || !strings.Contains(wHCL, `network_interface = "tailscale0"`) {
+	if !strings.Contains(wHCL, `servers = ["100.64.0.10:4647"]`) || !strings.Contains(wHCL, "  network_interface = \"tailscale0\"") {
 		t.Fatalf("unexpected worker HCL:\n%s", wHCL)
+	}
+
+	// Verify already-running Tailscale skips auth key requirement and TeardownNode uninstalls Nomad.
+	reuseRunner := &fakeSSHRunner{tailscaleIP: "100.64.0.12"}
+	ip, err := resolveTailscaleMeshIP(context.Background(), reuseRunner, "worker-02", "", config.SSHTarget{Host: "1.2.3.4", Port: 20250})
+	if err != nil || ip != "100.64.0.12" {
+		t.Fatalf("expected Tailscale reuse without key, got %q (%v)", ip, err)
+	}
+	if err := TeardownNode(context.Background(), reuseRunner, true); err != nil {
+		t.Fatalf("TeardownNode: %v", err)
+	}
+	joined := strings.Join(reuseRunner.scripts, "\n")
+	if !strings.Contains(joined, "rm -rf /etc/nomad.d /opt/nomad") || !strings.Contains(joined, "tailscale logout") {
+		t.Fatalf("expected uninstall + tailscale logout scripts, got:\n%s", joined)
 	}
 }

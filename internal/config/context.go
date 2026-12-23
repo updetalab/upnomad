@@ -46,8 +46,10 @@ type ContextSpec struct {
 	Token       string     `yaml:"token,omitempty" json:"-"`
 	TokenFile   string     `yaml:"token_file,omitempty" json:"token_file,omitempty"`
 	TokenEnv    string     `yaml:"token_env,omitempty" json:"token_env,omitempty"`
-	ClusterDir  string     `yaml:"cluster_dir,omitempty" json:"cluster_dir,omitempty"`
-	MeshIP      string     `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
+	ClusterDir   string     `yaml:"cluster_dir,omitempty" json:"cluster_dir,omitempty"`
+	MeshIP       string     `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
+	DBHost       string     `yaml:"db_host,omitempty" json:"db_host,omitempty"`
+	TailscaleKey string     `yaml:"tailscale_key,omitempty" json:"-"`
 }
 
 // Store represents ~/.config/un/contexts.yaml.
@@ -160,6 +162,8 @@ func ResolveActiveContext(cliContext string) (*ContextSpec, string, error) {
 }
 
 // ParseSSHTarget parses `[user@]host[:port]` (also accepts `ssh://user@host:port`).
+// When no port is specified (and portOverride == 0), Port stays 0 so OpenSSH can
+// fall back to ~/.ssh/config or default port 22.
 func ParseSSHTarget(raw string, portOverride int, keyOverride string) (SSHTarget, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -174,7 +178,7 @@ func ParseSSHTarget(raw string, portOverride int, keyOverride string) (SSHTarget
 	}
 
 	host := s
-	port := 22
+	port := 0
 	if colon := strings.LastIndex(s, ":"); colon >= 0 && !strings.Contains(s[colon+1:], "]") {
 		p, err := strconv.Atoi(s[colon+1:])
 		if err != nil || p <= 0 || p > 65535 {
@@ -190,12 +194,9 @@ func ParseSSHTarget(raw string, portOverride int, keyOverride string) (SSHTarget
 	if portOverride > 0 {
 		port = portOverride
 	}
-	keyPath := strings.TrimSpace(keyOverride)
-	if keyPath != "" {
-		expanded, err := ExpandPath(keyPath)
-		if err == nil {
-			keyPath = expanded
-		}
+	keyPath, err := NormalizePrivateKeyPath(keyOverride)
+	if err != nil {
+		return SSHTarget{}, err
 	}
 	return SSHTarget{
 		User:    user,
@@ -203,6 +204,26 @@ func ParseSSHTarget(raw string, portOverride int, keyOverride string) (SSHTarget
 		Port:    port,
 		KeyPath: keyPath,
 	}, nil
+}
+
+// NormalizePrivateKeyPath expands `~/` and resolves accidental `.pub` paths when the private pair exists.
+func NormalizePrivateKeyPath(raw string) (string, error) {
+	keyPath := strings.TrimSpace(raw)
+	if keyPath == "" {
+		return "", nil
+	}
+	expanded, err := ExpandPath(keyPath)
+	if err == nil {
+		keyPath = expanded
+	}
+	if strings.HasSuffix(keyPath, ".pub") {
+		priv := strings.TrimSuffix(keyPath, ".pub")
+		if info, statErr := os.Stat(priv); statErr == nil && !info.IsDir() {
+			return priv, nil
+		}
+		return "", fmt.Errorf("SSH key must be a private key file, not a public key (%s); try `-i %s`", keyPath, priv)
+	}
+	return keyPath, nil
 }
 
 // ResolveToken extracts the Nomad ACL token from context config or environment.

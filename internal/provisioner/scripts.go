@@ -50,13 +50,54 @@ exit 1
 `, authKey, hostname)
 }
 
-// DockerInstallScript installs Docker CE cleanly if absent.
-func DockerInstallScript() string {
-	return `set -euo pipefail
-if ! command -v docker >/dev/null 2>&1; then
-  curl -fsSL https://get.docker.com | sudo sh >/dev/null
+// DockerInstallScript installs core Docker Engine packages (skipping heavy plugins unless withCompose is true).
+func DockerInstallScript(withCompose bool) string {
+	pkgs := "docker-ce docker-ce-cli containerd.io"
+	checkCmd := "command -v docker >/dev/null 2>&1"
+	if withCompose {
+		pkgs += " docker-compose-plugin"
+		checkCmd += " && docker compose version >/dev/null 2>&1"
+	}
+	return fmt.Sprintf(`set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+if ! (%s); then
+  if [ -r /etc/os-release ]; then
+    . /etc/os-release
+  fi
+  DISTRO="${ID:-ubuntu}"
+  CODENAME="${VERSION_CODENAME:-$(lsb_release -cs)}"
+  ARCH=$(dpkg --print-architecture)
+  sudo install -m 0755 -d /etc/apt/keyrings
+  if [ ! -f /etc/apt/keyrings/docker.asc ]; then
+    sudo curl -fsSL "https://download.docker.com/linux/${DISTRO}/gpg" -o /etc/apt/keyrings/docker.asc
+    sudo chmod a+r /etc/apt/keyrings/docker.asc
+  fi
+  if [ ! -f /etc/apt/sources.list.d/docker.list ]; then
+    echo "deb [arch=${ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${DISTRO} ${CODENAME} stable" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+    sudo apt-get update -qq
+  fi
+  sudo apt-get install -y -qq %s
 fi
 sudo systemctl enable --now docker >/dev/null 2>&1 || true
+`, checkCmd, pkgs)
+}
+
+// UninstallNomadScript stops Nomad and removes its systemd unit, binary, config, and data directory.
+func UninstallNomadScript() string {
+	return `set -euo pipefail
+sudo systemctl disable --now nomad >/dev/null 2>&1 || true
+sudo rm -f /etc/systemd/system/nomad.service /usr/local/bin/nomad
+sudo rm -rf /etc/nomad.d /opt/nomad
+sudo systemctl daemon-reload >/dev/null 2>&1 || true
+`
+}
+
+// TailscaleLogoutScript disconnects the node from Tailscale cleanly if installed.
+func TailscaleLogoutScript() string {
+	return `set -euo pipefail
+if command -v tailscale >/dev/null 2>&1; then
+  sudo tailscale logout >/dev/null 2>&1 || true
+fi
 `
 }
 
@@ -66,7 +107,7 @@ func NomadInstallScript(version string) string {
 VER=%q
 CUR=""
 if command -v nomad >/dev/null 2>&1; then
-  CUR=$(nomad version | head -n1 | awk '{print $2}' | sed 's/^v//')
+  CUR=$(nomad version | awk 'NR==1 { gsub(/^v/, "", $2); print $2 }')
 fi
 if [ "$CUR" != "$VER" ]; then
   ARCH=$(dpkg --print-architecture)
@@ -114,5 +155,10 @@ fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now nomad
 sudo systemctl restart nomad
+sleep 2
+if ! sudo systemctl is-active --quiet nomad; then
+  sudo journalctl -u nomad -n 25 --no-pager >&2 || true
+  exit 1
+fi
 `, sshPort, extraFirewallCmd)
 }

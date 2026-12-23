@@ -34,9 +34,12 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(
 		newVersionCmd(),
 		newContextCmd(opts),
+		newVMCmd(opts),
 		newMasterCmd(opts),
 		newWorkerCmd(opts),
 		newMachineCmd(opts),
+		newClusterCmd(opts),
+		newDBCmd(opts),
 		newStatusCmd(opts),
 		newLsCmd(opts),
 	)
@@ -80,4 +83,13 @@ func mustOut(cmd *cobra.Command) io.Writer {
 		return w
 	}
 	return os.Stdout
+}
+
+func requireExactArg(example string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return fmt.Errorf("expected 1 argument for `%s` (got %d)\n  example: %s", cmd.CommandPath(), len(args), example)
+		}
+		return nil
+	}
 }

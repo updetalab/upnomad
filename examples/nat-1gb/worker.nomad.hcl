@@ -6,8 +6,7 @@ region     = "global"
 data_dir   = "/opt/nomad/data"
 name       = "worker-01"
 
-bind_addr         = "100.64.0.11"
-network_interface = "tailscale0"
+bind_addr = "100.64.0.11"
 
 advertise {
   http = "100.64.0.11:4646"
@@ -16,8 +15,9 @@ advertise {
 }
 
 client {
-  enabled = true
-  servers = ["100.64.0.10:4647"]
+  enabled           = true
+  servers           = ["100.64.0.10:4647"]
+  network_interface = "tailscale0"
 
   host_network "mesh" {
     interface = "tailscale0"

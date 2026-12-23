@@ -37,11 +37,24 @@ func (s *Session) Close() {
 // Open ensures a reachable Nomad HTTPS endpoint for the supplied context.
 func Open(ctx context.Context, spec *config.ContextSpec) (*Session, error) {
 	if spec != nil && strings.TrimSpace(spec.Address) != "" {
-		return &Session{Address: strings.TrimRight(spec.Address, "/"), cleanup: func() {}}, nil
+		addr := strings.TrimRight(spec.Address, "/")
+		if err := ensureReachableURL(addr, "context "+spec.Name); err != nil {
+			return nil, err
+		}
+		return &Session{Address: addr, cleanup: func() {}}, nil
 	}
 	if spec == nil {
 		if envAddr := strings.TrimSpace(os.Getenv("NOMAD_ADDR")); envAddr != "" {
-			return &Session{Address: strings.TrimRight(envAddr, "/"), cleanup: func() {}}, nil
+			addr := strings.TrimRight(envAddr, "/")
+			if portOpenURL(addr, 300*time.Millisecond) {
+				return &Session{Address: addr, cleanup: func() {}}, nil
+			}
+			return nil, fmt.Errorf(
+				"NOMAD_ADDR (%s) is unreachable and no upnomad context is active.\n"+
+					"  - If using an external cluster tunnel, start the tunnel first\n"+
+					"  - Or configure upnomad via `un master init <user@host[:port]>` / `un context create <name> ...` (and unset NOMAD_ADDR)",
+				addr,
+			)
 		}
 		if portOpen("127.0.0.1", defaultRemoteNomadPort, 300*time.Millisecond) {
 			return &Session{
@@ -49,11 +62,15 @@ func Open(ctx context.Context, spec *config.ContextSpec) (*Session, error) {
 				cleanup: func() {},
 			}, nil
 		}
-		return nil, errors.New("no active context or NOMAD_ADDR configured (create one with `un context create` or `un master init`)")
+		return nil, errors.New("no active upnomad context or reachable Nomad API (run `un master init <user@host[:port]>` or `un context create`)")
 	}
 	if spec.SSH == nil || spec.SSH.Host == "" {
 		if envAddr := strings.TrimSpace(os.Getenv("NOMAD_ADDR")); envAddr != "" {
-			return &Session{Address: strings.TrimRight(envAddr, "/"), cleanup: func() {}}, nil
+			addr := strings.TrimRight(envAddr, "/")
+			if err := ensureReachableURL(addr, "NOMAD_ADDR"); err != nil {
+				return nil, err
+			}
+			return &Session{Address: addr, cleanup: func() {}}, nil
 		}
 		return nil, fmt.Errorf("context %q has neither address nor ssh target configured", spec.Name)
 	}
@@ -139,6 +156,51 @@ func NewNomadClient(addr string, spec *config.ContextSpec) (*api.Client, error) 
 	}
 
 	return api.NewClient(cfg)
+}
+
+func portOpenURL(rawURL string, timeout time.Duration) bool {
+	return ensureReachableURL(rawURL, "") == nil
+}
+
+func ensureReachableURL(rawURL, label string) error {
+	host, port := hostPortFromURL(rawURL)
+	if host == "" || port <= 0 {
+		return nil
+	}
+	if portOpen(host, port, timeoutOrDefault(350*time.Millisecond)) {
+		return nil
+	}
+	if label == "" {
+		return fmt.Errorf("Nomad endpoint %s is not reachable", rawURL)
+	}
+	return fmt.Errorf("Nomad endpoint %s (%s) is not reachable — verify tunnel/VPN or cluster status", rawURL, label)
+}
+
+func timeoutOrDefault(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 300 * time.Millisecond
+	}
+	return d
+}
+
+func hostPortFromURL(rawURL string) (string, int) {
+	s := strings.TrimSpace(rawURL)
+	scheme := "https"
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		scheme = strings.ToLower(s[:idx])
+		s = s[idx+3:]
+	}
+	if slash := strings.IndexByte(s, '/'); slash >= 0 {
+		s = s[:slash]
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		pn, _ := strconv.Atoi(p)
+		return h, pn
+	}
+	if scheme == "http" {
+		return strings.Trim(s, "[]"), 80
+	}
+	return strings.Trim(s, "[]"), 443
 }
 
 func portOpen(host string, port int, timeout time.Duration) bool {

@@ -60,11 +60,24 @@ un context create staging \
 ### 2b. Bootstrap a New Cluster from Scratch (Built-in SSH Provisioner)
 
 ```bash
-# 1. Provision the first VPS (fresh Ubuntu) as Nomad Server + Docker + mTLS PKI
-un cluster init root@203.0.113.10 --key ~/.ssh/id_ed25519 --mesh tailscale
+# 1. Provision the first VPS (fresh Ubuntu) as Nomad Server + mTLS PKI
+#    (auto-injects .pub SSH key if needed and saves SSH key + Tailscale key to context)
+un master init ubuntu@203.0.113.10:20187 -i ~/.ssh/id_ed25519 --name master-01
 
-# 2. Join a second VPS as a worker node (Nomad Client)
-un machine add ubuntu@203.0.113.11 --name vps-id1 --env prod --region jakarta --key ~/.ssh/id_ed25519
+# 2. Join a second VPS (automatically inherits SSH key & Tailscale key from active context)
+un worker add ubuntu@203.0.113.11:20188 --name worker-01 --env prod --region jakarta
+
+# Optional: pre-register VM aliases in ~/.config/un/vms.yaml (auto-injects .pub key if needed)
+un vm register worker-02 ubuntu@203.0.113.12:20189 --env staging --copy-id
+un vm ls
+un worker add worker-02
+
+# Inspect / drain / remove nodes or tear down the cluster cleanly
+un master ls
+un machine ls
+un machine drain worker-01 -y
+un machine rm worker-01 -y
+un cluster destroy -y
 ```
 
 ### 3. Deploy Your First Application
@@ -87,7 +100,22 @@ un scale web-api 2 -y                     # scale task group replicas
 un rollback web-api -y                    # revert to the previous job version
 ```
 
-### 5. Organize Workspaces with `context`
+### 5. Manage Dedicated PostgreSQL VPS Hosts (`un db`)
+
+```bash
+# Bootstrap a dedicated Ubuntu/Debian VPS with Postgres 17 + PgBouncer + daily backup cron
+un db init-node ubuntu@203.0.113.12 --name db-stg --env staging --mesh tailscale --default
+
+# Create an isolated database + role + extensions (optional PgBouncer pooler DSN & BWS sync)
+un db create myapp_stg --extensions pgvector,pg_trgm --pooler
+un db ls
+un db dsn myapp_stg --pooler --rotate-password
+un db psql myapp_stg -q "SELECT version();"
+un db backup myapp_stg
+un db restore myapp_stg 20261223-020000/myapp_stg.dump --create --clean -y
+```
+
+### 6. Organize Workspaces with `context`
 
 ```bash
 un context create devops --project devops --prefix ops- --env shared
@@ -111,6 +139,7 @@ Goal: prove end-to-end bootstrap on the worst-case hardware (**2x 1 GB RAM / 1 C
 - [x] `un master init` (custom SSH `user@host:port`, 1 GB swap, optional `--mesh tailscale`, Nomad server-only + ACL bootstrap, auto-saved context).
 - [x] `un worker add` (1 GB swap, Docker Engine, optional `--mesh tailscale`, Nomad client join outbound to Master `:4647`).
 - [x] `un context` (`create`, `use`, `current`, `ls`, `unset`, `rm`) & `un status` / `un machine ls` / `un ls` over automatic SSH tunnel.
+- [x] `un db` standalone PostgreSQL VPS provisioner & database lifecycle (`init-node`, `hosts`, `use`, `rm`, `ls`, `create`, `drop`, `dsn`, `psql`, `backup`, `backups`, `restore`).
 
 ### Milestone `v0.1` — Core Read, Auth & Context Management *(Foundations)*
 Goal: standalone Go binary working from any directory, safely reading and debugging existing clusters.
@@ -181,12 +210,13 @@ github.com/updetalab/upnomad/
 │   └── main.go       # CLI entrypoint (builds the `un` binary)
 ├── internal/
 │   ├── cli/          # Cobra commands and table/JSON formatters
-│   ├── config/       # ~/.config/un/contexts.yaml and un.yaml parser
+│   ├── config/       # ~/.config/un/contexts.yaml, vms.yaml, db_hosts.yaml, and un.yaml parser
+│   ├── db/           # Dedicated PostgreSQL + PgBouncer SSH provisioner & DB operations
 │   ├── nomad/        # Nomad API client, HCL compiler, logs/exec/scale/revert
 │   ├── provisioner/  # Built-in SSH runner, Docker/Nomad installer, crypto/x509 PKI
 │   ├── backup/       # Raft snapshot, PKI bundle, and volume backup/restore
 │   └── tunnel/       # Automatic SSH port-forwarder and reachability checks
-├── docs/
+├── docs/             # Architecture, files/state layout, and CLI reference (docs/README.md)
 ├── go.mod
 └── README.md
 ```

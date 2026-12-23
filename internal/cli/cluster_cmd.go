@@ -2,19 +2,96 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 
+	"github.com/hashicorp/nomad/api"
 	"github.com/spf13/cobra"
 	"github.com/updetalab/upnomad/internal/config"
+	"github.com/updetalab/upnomad/internal/provisioner"
+	"github.com/updetalab/upnomad/internal/sshx"
 	"github.com/updetalab/upnomad/internal/tunnel"
 )
+
+func newMasterLsCmd(rootOpts *rootOptions) *cobra.Command {
+	var jsonFlag bool
+	cmd := &cobra.Command{
+		Use:   "ls",
+		Short: "List Nomad Master (server) members and leader status",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			sess, err := tunnel.Open(cmd.Context(), spec)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+
+			client, err := tunnel.NewNomadClient(sess.Address, spec)
+			if err != nil {
+				return err
+			}
+			membersResp, err := client.Agent().Members()
+			if err != nil {
+				return fmt.Errorf("query server members: %w", err)
+			}
+			leader, _ := client.Status().Leader()
+
+			members := append([]*api.AgentMember(nil), membersResp.Members...)
+			sort.Slice(members, func(i, j int) bool { return members[i].Name < members[j].Name })
+
+			out := mustOut(cmd)
+			if jsonFlag {
+				return printJSON(out, map[string]any{
+					"leader":  leader,
+					"servers": members,
+				})
+			}
+			if len(members) == 0 {
+				_, _ = fmt.Fprintln(out, "No Nomad Master (server) members found.")
+				return nil
+			}
+			rows := make([][]string, 0, len(members))
+			for _, m := range members {
+				isLeader := "false"
+				if leader != "" && strings.HasPrefix(leader, m.Addr+":") {
+					isLeader = "true"
+				}
+				rows = append(rows, []string{
+					m.Name,
+					m.Addr,
+					strconv.Itoa(int(m.Port)),
+					m.Status,
+					isLeader,
+					valueOrDash(m.Tags["build"]),
+					valueOrDash(m.Tags["dc"]),
+					valueOrDash(m.Tags["region"]),
+				})
+			}
+			printTable(out, []string{"NAME", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}, rows)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
+	return cmd
+}
 
 func newMachineCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "machine",
-		Short: "Inspect Nomad worker nodes",
+		Short: "Inspect, drain, and remove live Nomad worker nodes",
 	}
-	cmd.AddCommand(newMachineLsCmd(rootOpts))
+	cmd.AddCommand(
+		newMachineLsCmd(rootOpts),
+		newMachineDrainCmd(rootOpts),
+		newMachineReadyCmd(rootOpts),
+		newMachineRmCmd(rootOpts),
+	)
 	return cmd
 }
 
@@ -22,7 +99,7 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 	var jsonFlag bool
 	cmd := &cobra.Command{
 		Use:   "ls",
-		Short: "List live Nomad nodes",
+		Short: "List live Nomad worker (client) nodes",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
 			if err != nil {
@@ -48,6 +125,10 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if jsonFlag {
 				return printJSON(out, nodes)
 			}
+			if len(nodes) == 0 {
+				_, _ = fmt.Fprintln(out, "No worker (client) nodes joined yet. Run `un master ls` for servers, `un vm ls` for registered VMs, or join a worker via `un worker add <vm_or_ssh>`.")
+				return nil
+			}
 
 			rows := make([][]string, 0, len(nodes))
 			for _, n := range nodes {
@@ -68,10 +149,329 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 				})
 			}
 			printTable(out, []string{"ID", "NAME", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}, rows)
+			_, _ = fmt.Fprintln(out, "\nNote: `un machine ls` lists Nomad worker (client) nodes only. Run `un master ls` for servers or `un vm ls` for saved VMs.")
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
+	return cmd
+}
+
+func newMachineDrainCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		deadline     time.Duration
+		ignoreSystem bool
+		yes          bool
+	)
+	cmd := &cobra.Command{
+		Use:   "drain <node_name_or_id>",
+		Short: "Drain allocations off a Nomad worker node before maintenance or removal",
+		Args:  requireExactArg("un machine drain worker-01"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			sess, err := tunnel.Open(cmd.Context(), spec)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+			client, err := tunnel.NewNomadClient(sess.Address, spec)
+			if err != nil {
+				return err
+			}
+			node, err := provisioner.LookupNode(client, args[0])
+			if err != nil {
+				return err
+			}
+			if !yes {
+				ok, err := confirmPrompt(cmd, fmt.Sprintf("Drain worker node %s (%s)?", node.Name, shortID(node.ID)))
+				if err != nil {
+					return err
+				}
+				if !ok {
+					_, _ = fmt.Fprintln(mustOut(cmd), "Cancelled.")
+					return nil
+				}
+			}
+			prog := newStepProgress(cmd.ErrOrStderr())
+			prog.Step(1, 1, fmt.Sprintf("Draining %s (%s)", node.Name, shortID(node.ID)))
+			err = provisioner.DrainNode(cmd.Context(), client, node.ID, deadline, ignoreSystem)
+			prog.Finish(err)
+			return err
+		},
+	}
+	cmd.Flags().DurationVar(&deadline, "deadline", 2*time.Minute, "Drain deadline")
+	cmd.Flags().BoolVar(&ignoreSystem, "ignore-system", false, "Leave system jobs running during drain")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip interactive confirmation")
+	return cmd
+}
+
+func newMachineReadyCmd(rootOpts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "ready <node_name_or_id>",
+		Short: "Disable drain and re-enable scheduling on a Nomad worker node",
+		Args:  requireExactArg("un machine ready worker-01"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			sess, err := tunnel.Open(cmd.Context(), spec)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+			client, err := tunnel.NewNomadClient(sess.Address, spec)
+			if err != nil {
+				return err
+			}
+			node, err := provisioner.LookupNode(client, args[0])
+			if err != nil {
+				return err
+			}
+			if err := provisioner.ReadyNode(client, node.ID); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(mustOut(cmd), "Node %s (%s) is eligible and ready.\n", node.Name, shortID(node.ID))
+			return nil
+		},
+	}
+}
+
+func newMachineRmCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		sshRaw          string
+		sshPort         int
+		keyPath         string
+		keepHost        bool
+		keepNomad       bool
+		logoutTailscale bool
+		force           bool
+		yes             bool
+	)
+	cmd := &cobra.Command{
+		Use:     "rm <node_name_or_id>",
+		Aliases: []string{"remove"},
+		Short:   "Drain, uninstall Nomad on the VPS, and purge a worker node from Master",
+		Args:    requireExactArg("un machine rm worker-01 -y"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			targetName := strings.TrimSpace(args[0])
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			if !yes {
+				ok, err := confirmPrompt(cmd, fmt.Sprintf("Remove worker node %q from cluster and uninstall Nomad on the VPS?", targetName))
+				if err != nil {
+					return err
+				}
+				if !ok {
+					_, _ = fmt.Fprintln(mustOut(cmd), "Cancelled.")
+					return nil
+				}
+			}
+
+			sess, err := tunnel.Open(cmd.Context(), spec)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+			client, err := tunnel.NewNomadClient(sess.Address, spec)
+			if err != nil {
+				return err
+			}
+
+			node, lookupErr := provisioner.LookupNode(client, targetName)
+			if lookupErr != nil && !force {
+				return lookupErr
+			}
+
+			nodeName := targetName
+			nodeAddr := ""
+			if node != nil {
+				nodeName = node.Name
+				nodeAddr = node.Address
+				if full, _, infoErr := client.Nodes().Info(node.ID, nil); infoErr == nil && full != nil && len(full.HostVolumes) > 0 && !force {
+					return fmt.Errorf("node %s has stateful host_volumes configured; pass `--force` if you really intend to remove it", nodeName)
+				}
+			}
+
+			prog := newStepProgress(cmd.ErrOrStderr())
+			var opErr error
+			defer func() { prog.Finish(opErr) }()
+
+			if node != nil {
+				prog.Step(1, 3, fmt.Sprintf("Draining %s", nodeName))
+				if err := provisioner.DrainNode(cmd.Context(), client, node.ID, 2*time.Minute, false); err != nil && !force {
+					opErr = err
+					return err
+				}
+			}
+
+			if !keepNomad {
+				prog.Step(2, 3, fmt.Sprintf("Uninstalling Nomad on %s", nodeName))
+				var sshTarget config.SSHTarget
+				var haveSSH bool
+				if strings.TrimSpace(sshRaw) != "" {
+					if t, _, tErr := config.ResolveSSHTarget(sshRaw, sshPort, keyPath, spec); tErr == nil {
+						sshTarget, haveSSH = t, true
+					}
+				} else if t, saved, tErr := config.ResolveSSHTarget(nodeName, sshPort, keyPath, spec); tErr == nil && saved != nil {
+					sshTarget, haveSSH = t, true
+				} else if nodeAddr != "" && spec != nil && spec.SSH != nil {
+					sshTarget = config.SSHTarget{User: spec.SSH.User, Host: nodeAddr, Port: sshPort, KeyPath: spec.SSH.KeyPath}
+					if strings.TrimSpace(keyPath) != "" {
+						if norm, kErr := config.NormalizePrivateKeyPath(keyPath); kErr == nil {
+							sshTarget.KeyPath = norm
+						}
+					}
+					haveSSH = true
+				}
+
+				if !haveSSH {
+					if !force {
+						opErr = fmt.Errorf("SSH target for %q unknown; pass `--ssh user@host[:port]` or `--keep-nomad`", nodeName)
+						return opErr
+					}
+				} else if err := provisioner.TeardownNode(cmd.Context(), &sshx.CLI{Target: sshTarget}, logoutTailscale); err != nil && !force {
+					opErr = err
+					return err
+				}
+			}
+
+			prog.Step(3, 3, fmt.Sprintf("Purging %s from Nomad & local store", nodeName))
+			if node != nil {
+				if _, _, err := client.Nodes().Purge(node.ID, nil); err != nil {
+					_ = client.System().GarbageCollect()
+				}
+			}
+			if !keepHost {
+				_ = config.RemoveVM(nodeName)
+			}
+			if spec != nil && spec.ClusterDir != "" {
+				_ = os.RemoveAll(fmt.Sprintf("%s/pki/workers/%s", spec.ClusterDir, nodeName))
+			}
+
+			prog.Finish(nil)
+			_, _ = fmt.Fprintf(mustOut(cmd), "Removed worker %q.\n", nodeName)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&sshRaw, "ssh", "", "Override SSH target ([user@]host[:port]) if not in vms.yaml")
+	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "Override SSH port")
+	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "Override SSH private key path")
+	cmd.Flags().BoolVar(&keepHost, "keep-host", false, "Keep entry in ~/.config/un/vms.yaml")
+	cmd.Flags().BoolVar(&keepNomad, "keep-nomad", false, "Only purge from Master without uninstalling Nomad on VPS")
+	cmd.Flags().BoolVar(&logoutTailscale, "logout-tailscale", false, "Also run `tailscale logout` on the VPS")
+	cmd.Flags().BoolVar(&force, "force", false, "Proceed even if node is unreachable or has host_volumes")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip interactive confirmation")
+	return cmd
+}
+
+func newClusterCmd(rootOpts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "cluster",
+		Short: "Cluster-wide lifecycle operations",
+	}
+	cmd.AddCommand(newClusterDestroyCmd(rootOpts))
+	return cmd
+}
+
+func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		logoutTailscale bool
+		keepContext     bool
+		force           bool
+		yes             bool
+	)
+	cmd := &cobra.Command{
+		Use:     "destroy",
+		Aliases: []string{"down"},
+		Short:   "Uninstall Nomad from all Workers and Master in the active context and clean local state",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			if spec == nil {
+				return fmt.Errorf("select a cluster context first (`un context use <name>` or `-c <name>`)")
+			}
+			if !yes {
+				ok, err := confirmPrompt(cmd, fmt.Sprintf("Destroy cluster %q (uninstall Nomad on all workers + Master)?", spec.Name))
+				if err != nil {
+					return err
+				}
+				if !ok {
+					_, _ = fmt.Fprintln(mustOut(cmd), "Cancelled.")
+					return nil
+				}
+			}
+
+			mStore, _ := config.LoadVMStore()
+			var workers []*config.VMSpec
+			if mStore != nil {
+				for _, m := range mStore.VMs {
+					if m != nil && m.Context == spec.Name && m.Role == "worker" {
+						workers = append(workers, m)
+					}
+				}
+			}
+			sort.Slice(workers, func(i, j int) bool { return workers[i].Name < workers[j].Name })
+
+			total := len(workers) + 2
+			prog := newStepProgress(cmd.ErrOrStderr())
+			stepIdx := 1
+			for _, w := range workers {
+				prog.Step(stepIdx, total, fmt.Sprintf("Uninstalling Nomad on worker %s", w.Name))
+				stepIdx++
+				if err := provisioner.TeardownNode(cmd.Context(), &sshx.CLI{Target: w.SSH}, logoutTailscale); err != nil && !force {
+					prog.Finish(err)
+					return err
+				}
+			}
+
+			if spec.SSH != nil && spec.SSH.Host != "" {
+				prog.Step(stepIdx, total, fmt.Sprintf("Uninstalling Nomad on Master (%s)", spec.SSH.Destination()))
+				stepIdx++
+				if err := provisioner.TeardownNode(cmd.Context(), &sshx.CLI{Target: *spec.SSH}, logoutTailscale); err != nil && !force {
+					prog.Finish(err)
+					return err
+				}
+			}
+
+			prog.Step(stepIdx, total, "Cleaning local PKI, vms.yaml & context")
+			if mStore != nil {
+				for name, m := range mStore.VMs {
+					if m != nil && m.Context == spec.Name && (m.Role == "worker" || m.Role == "master") {
+						delete(mStore.VMs, name)
+					}
+				}
+				_ = config.SaveVMStore(mStore)
+			}
+			if spec.ClusterDir != "" {
+				_ = os.RemoveAll(spec.ClusterDir)
+			}
+			if !keepContext {
+				st, err := config.LoadStore()
+				if err == nil {
+					delete(st.Contexts, spec.Name)
+					if st.Current == spec.Name {
+						st.Current = ""
+					}
+					_ = config.SaveStore(st)
+				}
+			}
+			prog.Finish(nil)
+			_, _ = fmt.Fprintf(mustOut(cmd), "Cluster %q destroyed (VPSes reverted to non-Nomad).\n", spec.Name)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&logoutTailscale, "logout-tailscale", false, "Also run `tailscale logout` on all cluster VPSes")
+	cmd.Flags().BoolVar(&keepContext, "keep-context", false, "Keep context entry in contexts.yaml")
+	cmd.Flags().BoolVar(&force, "force", false, "Continue even if a VPS is unreachable over SSH")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip interactive confirmation")
 	return cmd
 }
 
@@ -132,6 +532,9 @@ func newStatusCmd(rootOpts *rootOptions) *cobra.Command {
 
 			_, _ = fmt.Fprintf(out, "Leader : %s\n", valueOrDash(leader))
 			_, _ = fmt.Fprintf(out, "Servers: %d\n", len(members.Members))
+			for _, m := range members.Members {
+				_, _ = fmt.Fprintf(out, "  - %s (%s, status=%s)\n", m.Name, m.Addr, m.Status)
+			}
 			_, _ = fmt.Fprintf(out, "Workers: %d/%d ready\n", readyNodes, len(nodes))
 			_, _ = fmt.Fprintf(out, "Jobs   : %d\n", len(jobs))
 			return nil
@@ -170,6 +573,10 @@ func newLsCmd(rootOpts *rootOptions) *cobra.Command {
 			out := mustOut(cmd)
 			if jsonFlag {
 				return printJSON(out, jobs)
+			}
+			if len(jobs) == 0 {
+				_, _ = fmt.Fprintln(out, "No Nomad jobs deployed yet.")
+				return nil
 			}
 
 			rows := make([][]string, 0, len(jobs))

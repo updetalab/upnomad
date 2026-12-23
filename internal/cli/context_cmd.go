@@ -91,6 +91,12 @@ func runContextCurrent(cmd *cobra.Command, cliCtx string, shortOut, jsonOut bool
 	if active.MeshIP != "" {
 		parts = append(parts, "mesh="+active.MeshIP)
 	}
+	if active.DBHost != "" {
+		parts = append(parts, "db_host="+active.DBHost)
+	}
+	if active.TailscaleKey != "" {
+		parts = append(parts, "ts_key=saved")
+	}
 	if active.SSH != nil && active.SSH.Host != "" {
 		parts = append(parts, fmt.Sprintf("ssh=%s:%d", active.SSH.Destination(), active.SSH.Port))
 	} else if active.Address != "" {
@@ -181,7 +187,9 @@ func newContextCreateCmd() *cobra.Command {
 		prefix      string
 		env         string
 		region      string
-		tags        []string
+		dbHost       string
+		tailscaleKey string
+		tags         []string
 		description string
 		useNow      bool
 	)
@@ -231,6 +239,8 @@ func newContextCreateCmd() *cobra.Command {
 			setIfChanged(cmd, "prefix", &spec.Prefix, prefix)
 			setIfChanged(cmd, "env", &spec.Env, env)
 			setIfChanged(cmd, "region", &spec.Region, region)
+			setIfChanged(cmd, "db-host", &spec.DBHost, dbHost)
+			setIfChanged(cmd, "tailscale-key", &spec.TailscaleKey, tailscaleKey)
 			setIfChanged(cmd, "description", &spec.Description, description)
 			if cmd.Flags().Changed("tag") {
 				spec.Tags = tags
@@ -266,6 +276,8 @@ func newContextCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&prefix, "prefix", "", "Filter jobs by name prefix")
 	cmd.Flags().StringVar(&env, "env", "", "Default env constraint")
 	cmd.Flags().StringVar(&region, "region", "", "Default region constraint")
+	cmd.Flags().StringVar(&dbHost, "db-host", "", "Default PostgreSQL host for `un db`")
+	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Default reusable Tailscale auth key for this context")
 	cmd.Flags().StringArrayVarP(&tags, "tag", "t", nil, "Default/filter service tag")
 	cmd.Flags().StringVarP(&description, "description", "d", "", "Context description")
 	cmd.Flags().BoolVar(&useNow, "use", false, "Set as active context immediately")
