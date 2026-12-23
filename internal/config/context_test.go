@@ -148,6 +148,13 @@ func TestVMStoreLegacyMigrationAndMultiRole(t *testing.T) {
 	if mix.RoleSummary() != "master,db" {
 		t.Fatalf("expected master,db after removing worker, got %q", mix.RoleSummary())
 	}
+	if err := SaveVMStore(st); err != nil {
+		t.Fatal(err)
+	}
+	rawVM, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(rawVM), generatedHeaderPrefix) {
+		t.Fatalf("expected generated header in vms.yaml (%v):\n%s", err, string(rawVM))
+	}
 	if st.VMs["spare"].RoleSummary() != "stock" {
 		t.Fatalf("expected stock, got %q", st.VMs["spare"].RoleSummary())
 	}

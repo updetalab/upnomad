@@ -116,7 +116,7 @@ func SaveDbStore(st *DbStore) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
-	out, err := yaml.Marshal(st)
+	out, err := marshalYAMLWithHeader("`un db init-node/use/rm`", st)
 	if err != nil {
 		return fmt.Errorf("encode db hosts YAML: %w", err)
 	}

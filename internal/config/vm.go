@@ -164,7 +164,7 @@ func SaveVMStore(st *VMStore) error {
 			vm.Normalize()
 		}
 	}
-	out, err := yaml.Marshal(st)
+	out, err := marshalYAMLWithHeader("`un vm register/set/sync/rm`", st)
 	if err != nil {
 		return fmt.Errorf("encode VMs YAML: %w", err)
 	}
