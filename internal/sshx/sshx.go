@@ -5,6 +5,7 @@ package sshx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -72,10 +73,12 @@ func (c *CLI) RunCmd(ctx context.Context, remoteCmd, stdin string) (string, erro
 
 func formatSSHError(t config.SSHTarget, err error, detail string) error {
 	var hints []string
-	if strings.Contains(detail, "Connection refused") && (t.Port == 0 || t.Port == 22) {
+	var exitErr *exec.ExitError
+	isTransportFailure := errors.As(err, &exitErr) && exitErr.ExitCode() == 255
+	if isTransportFailure && strings.Contains(detail, "Connection refused") && (t.Port == 0 || t.Port == 22) {
 		hints = append(hints, "if the VPS uses a custom NAT SSH port, pass `user@host:PORT` or `-p PORT`")
 	}
-	if strings.Contains(detail, "Permission denied") {
+	if isTransportFailure && strings.Contains(detail, "Permission denied") {
 		hints = append(hints, "verify username and private key with `-i /path/to/private_key` (not `.pub`)")
 	}
 	if len(hints) > 0 {

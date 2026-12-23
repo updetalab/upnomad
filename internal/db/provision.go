@@ -274,14 +274,14 @@ fi`, opts.PGPort, opts.PgBouncerPort)
 %s
 cd %q
 sudo docker compose up -d --wait postgres
-sudo docker exec -i %s psql -U %s -d postgres -v ON_ERROR_STOP=1 < %q
+sudo cat %q | sudo docker exec -i %s psql -U %s -d postgres -v ON_ERROR_STOP=1
 sudo docker compose up -d --wait
 `,
 		ufwSnippet,
 		opts.BaseDir,
+		path.Join(opts.BaseDir, "init", "01-pgbouncer-auth.sql"),
 		PostgresContainer,
 		PostgresAdminUser,
-		path.Join(opts.BaseDir, "init", "01-pgbouncer-auth.sql"),
 	)
 	if _, err := runner.Run(ctx, startScript); err != nil {
 		return nil, fmt.Errorf("start postgres stack: %w", err)
