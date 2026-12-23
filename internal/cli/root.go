@@ -43,6 +43,7 @@ func NewRootCmd() *cobra.Command {
 		newStatusCmd(opts),
 		newLsCmd(opts),
 	)
+	enforceSubcommandErrors(cmd)
 	return cmd
 }
 
@@ -85,15 +86,112 @@ func mustOut(cmd *cobra.Command) io.Writer {
 	return os.Stdout
 }
 
+func enforceSubcommandErrors(cmd *cobra.Command) {
+	if cmd.HasSubCommands() {
+		if cmd.SuggestionsMinimumDistance <= 0 {
+			cmd.SuggestionsMinimumDistance = 2
+		}
+		if cmd.Args == nil {
+			cmd.Args = rejectUnknownSubcommand
+		}
+		// Ensure group-only parent commands invoke Args validation instead of silently printing Help on unknown args.
+		if !cmd.Runnable() {
+			cmd.RunE = func(c *cobra.Command, args []string) error {
+				if len(args) > 0 {
+					return rejectUnknownSubcommand(c, args)
+				}
+				return c.Help()
+			}
+		}
+		for _, sub := range cmd.Commands() {
+			enforceSubcommandErrors(sub)
+		}
+		return
+	}
+	if cmd.Args == nil && cmd.Runnable() {
+		cmd.Args = func(c *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf(
+					"unexpected argument(s) %s for `%s` (takes no positional arguments)\n  usage: %s",
+					formatQuotedArgs(args), c.CommandPath(), c.UseLine(),
+				)
+			}
+			return nil
+		}
+	}
+}
+
+func rejectUnknownSubcommand(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	var subs []string
+	for _, sub := range cmd.Commands() {
+		if sub.IsAvailableCommand() {
+			subs = append(subs, sub.Name())
+		}
+	}
+	hint := fmt.Sprintf("available subcommands: %s", strings.Join(subs, ", "))
+	if suggestions := cmd.SuggestionsFor(args[0]); len(suggestions) > 0 {
+		hint = fmt.Sprintf("did you mean %q? (%s)", suggestions[0], hint)
+	}
+	return fmt.Errorf("unknown command %q for `%s`\n  %s\n  run `%s --help` for usage", args[0], cmd.CommandPath(), hint, cmd.CommandPath())
+}
+
+func parseUsePlaceholders(use string) []string {
+	fields := strings.Fields(use)
+	if len(fields) <= 1 {
+		return nil
+	}
+	var out []string
+	for _, tok := range fields[1:] {
+		if strings.HasPrefix(tok, "<") {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func formatQuotedArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = fmt.Sprintf("%q", a)
+	}
+	return strings.Join(quoted, ", ")
+}
+
 func requireExactArgs(expected int, example string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if len(args) != expected {
+		if len(args) == expected {
+			return nil
+		}
+		placeholders := parseUsePlaceholders(cmd.Use)
+		if len(args) < expected {
+			missingDesc := fmt.Sprintf("%d argument(s)", expected-len(args))
+			if len(placeholders) >= expected {
+				missingDesc = strings.Join(placeholders[len(args):expected], ", ")
+			}
+			providedDesc := ""
+			if len(args) > 0 {
+				parts := make([]string, len(args))
+				for i, a := range args {
+					if i < len(placeholders) {
+						parts[i] = fmt.Sprintf("%s=%q", placeholders[i], a)
+					} else {
+						parts[i] = fmt.Sprintf("%q", a)
+					}
+				}
+				providedDesc = fmt.Sprintf(" (got %s)", strings.Join(parts, ", "))
+			}
 			return fmt.Errorf(
-				"expected %d argument(s) for `%s` (usage: `%s`), got %d\n  example: %s",
-				expected, cmd.CommandPath(), cmd.Use, len(args), example,
+				"missing required argument(s) %s for `%s`%s\n  usage  : %s\n  example: %s",
+				missingDesc, cmd.CommandPath(), providedDesc, cmd.UseLine(), example,
 			)
 		}
-		return nil
+		return fmt.Errorf(
+			"unexpected extra argument(s) %s for `%s` (expected %d)\n  usage  : %s\n  example: %s",
+			formatQuotedArgs(args[expected:]), cmd.CommandPath(), expected, cmd.UseLine(), example,
+		)
 	}
 }
 
@@ -103,12 +201,17 @@ func requireExactArg(example string) cobra.PositionalArgs {
 
 func requireMinArgs(minimum int, example string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if len(args) < minimum {
-			return fmt.Errorf(
-				"expected at least %d argument(s) for `%s` (usage: `%s`), got %d\n  example: %s",
-				minimum, cmd.CommandPath(), cmd.Use, len(args), example,
-			)
+		if len(args) >= minimum {
+			return nil
 		}
-		return nil
+		placeholders := parseUsePlaceholders(cmd.Use)
+		missingDesc := fmt.Sprintf("at least %d argument(s)", minimum)
+		if len(placeholders) >= minimum {
+			missingDesc = strings.Join(placeholders[len(args):minimum], ", ")
+		}
+		return fmt.Errorf(
+			"missing required argument(s) %s for `%s`\n  usage  : %s\n  example: %s",
+			missingDesc, cmd.CommandPath(), cmd.UseLine(), example,
+		)
 	}
 }

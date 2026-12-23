@@ -1,0 +1,93 @@
+package cli
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func runCLIForTest(args ...string) (string, string, error) {
+	cmd := NewRootCmd()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return stdout.String(), stderr.String(), err
+}
+
+func TestCLIUnknownSubcommandAndMissingArgsDifferentiation(t *testing.T) {
+	t.Run("group help without args succeeds", func(t *testing.T) {
+		out, _, err := runCLIForTest("vm")
+		if err != nil {
+			t.Fatalf("expected nil error for `un vm`, got %v", err)
+		}
+		if !strings.Contains(out, "Available Commands:") || !strings.Contains(out, "register") {
+			t.Fatalf("expected `un vm` help output, got:\n%s", out)
+		}
+	})
+
+	t.Run("accidental extra arg or double prefix on parent command fails clearly", func(t *testing.T) {
+		_, _, err := runCLIForTest("vm", "./bin/un", "vm", "register")
+		if err == nil {
+			t.Fatalf("expected error for unknown subcommand")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "unknown command \"./bin/un\" for `un vm`") || !strings.Contains(msg, "available subcommands:") {
+			t.Fatalf("unexpected error message: %s", msg)
+		}
+	})
+
+	t.Run("typo on parent command suggests matching subcommand", func(t *testing.T) {
+		_, _, err := runCLIForTest("vm", "regster")
+		if err == nil {
+			t.Fatalf("expected error for typo subcommand")
+		}
+		if !strings.Contains(err.Error(), `did you mean "register"`) {
+			t.Fatalf("expected typo suggestion, got: %v", err)
+		}
+	})
+
+	t.Run("context parent rejects unknown subcommand", func(t *testing.T) {
+		_, _, err := runCLIForTest("context", "bogus")
+		if err == nil || !strings.Contains(err.Error(), "unknown command \"bogus\" for `un context`") {
+			t.Fatalf("expected unknown command error on context, got: %v", err)
+		}
+	})
+
+	t.Run("vm register with 0 args reports both missing placeholders", func(t *testing.T) {
+		_, _, err := runCLIForTest("vm", "register")
+		if err == nil {
+			t.Fatalf("expected missing args error")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "<name>, <user@host[:port]>") {
+			t.Fatalf("expected both missing placeholders, got: %s", msg)
+		}
+	})
+
+	t.Run("vm register with 1 arg identifies missing SSH target and shows provided name", func(t *testing.T) {
+		_, _, err := runCLIForTest("vm", "register", "dd")
+		if err == nil {
+			t.Fatalf("expected missing target error")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "missing required argument(s) <user@host[:port]>") || !strings.Contains(msg, `<name>="dd"`) {
+			t.Fatalf("expected specific missing arg message, got: %s", msg)
+		}
+	})
+
+	t.Run("vm register with too many args reports extra arg", func(t *testing.T) {
+		_, _, err := runCLIForTest("vm", "register", "dd", "ubuntu@1.2.3.4", "extra")
+		if err == nil || !strings.Contains(err.Error(), `unexpected extra argument(s) "extra"`) {
+			t.Fatalf("expected extra arg error, got: %v", err)
+		}
+	})
+
+	t.Run("zero-arg leaf command rejects stray positional arg", func(t *testing.T) {
+		_, _, err := runCLIForTest("vm", "ls", "stray")
+		if err == nil || !strings.Contains(err.Error(), `unexpected argument(s) "stray"`) {
+			t.Fatalf("expected unexpected arg error on `un vm ls`, got: %v", err)
+		}
+	})
+}
