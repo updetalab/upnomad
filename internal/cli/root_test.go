@@ -264,3 +264,44 @@ func TestBuildMasterRowsVMAndVerbose(t *testing.T) {
 		t.Fatalf("unexpected verbose master row: %+v", verbose)
 	}
 }
+
+func TestRevertOrRemoveVM(t *testing.T) {
+	st := &config.VMStore{
+		VMs: map[string]*config.VMSpec{
+			"dua": {
+				Name:     "dua",
+				Roles:    []string{"worker"},
+				NodeName: "worker-01",
+				Context:  "lab",
+				Env:      "staging",
+				Region:   "nat-lab",
+				MeshIP:   "100.107.61.39",
+			},
+			"hybrid": {
+				Name:     "hybrid",
+				Roles:    []string{"worker", "db"},
+				NodeName: "worker-02",
+				Context:  "lab",
+				MeshIP:   "100.107.61.40",
+			},
+		},
+	}
+
+	// Default rm preserves dua as stock with MeshIP intact when tailscale stays active.
+	revertOrRemoveVM(st, "dua", []string{"worker"}, false, false)
+	if vm := st.VMs["dua"]; vm == nil || vm.RoleSummary() != "stock" || vm.Context != "" || vm.NodeName != "" || vm.MeshIP != "100.107.61.39" {
+		t.Fatalf("expected dua to revert to stock, got %+v", vm)
+	}
+
+	// Removing worker with --remove-vm preserves hybrid because db role remains.
+	revertOrRemoveVM(st, "hybrid", []string{"worker"}, true, false)
+	if vm := st.VMs["hybrid"]; vm == nil || vm.RoleSummary() != "db" {
+		t.Fatalf("expected hybrid to keep db role, got %+v", vm)
+	}
+
+	// Explicit --remove-vm deletes stock VM entry.
+	revertOrRemoveVM(st, "dua", []string{"worker"}, true, true)
+	if _, ok := st.VMs["dua"]; ok {
+		t.Fatalf("expected dua to be deleted when removeVM=true")
+	}
+}

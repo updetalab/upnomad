@@ -70,7 +70,7 @@ un worker add <user@host[:port]|vm_alias> [--name worker-01] [--env staging] [--
 un worker ls [-v] [--json]
 un worker drain <node_or_vm> [--deadline 2m] [-y]
 un worker ready <node_or_vm>
-un worker rm <node_or_vm> [--ssh ...] [-y]
+un worker rm <node_or_vm> [--remove-vm] [-y]
 
 # Combined view across Masters and Workers (-v includes SSH endpoints from vms.yaml)
 un machine ls [-v] [--json]
@@ -81,9 +81,9 @@ un machine ls [-v] [--json]
 ## `un cluster`, `un status`, `un ls`
 
 ```bash
-un status [--json]            # show leader, server members, ready worker count, and job count
-un ls [--json]                # list Nomad jobs
-un cluster destroy [-y]       # uninstall Nomad on all context workers + Master & clean local PKI/context
+un status [--json]                      # show leader, server members, ready worker count, and job count
+un ls [--json]                          # list Nomad jobs
+un cluster destroy [--remove-vms] [-y]  # uninstall Nomad on cluster VPSes (VMs revert to stock unless --remove-vms)
 ```
 
 ---

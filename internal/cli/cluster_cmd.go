@@ -361,7 +361,7 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 		sshRaw          string
 		sshPort         int
 		keyPath         string
-		keepHost        bool
+		removeVM        bool
 		keepNomad       bool
 		logoutTailscale bool
 		force           bool
@@ -481,37 +481,31 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 			if matchedVM != nil {
 				vmKey = matchedVM.Name
 			}
-			if vmStore != nil {
-				if vm, ok := vmStore.VMs[vmKey]; ok && vm != nil {
-					if keepHost || vm.HasRole("db") {
-						vm.RemoveRole("worker")
-						vm.NodeName = ""
-						if !vm.HasRole("master") {
-							vm.Context = ""
-							vm.Env = ""
-							vm.Region = ""
-						}
-						_ = config.SaveVMStore(vmStore)
-					} else {
-						_ = config.RemoveVM(vmKey)
-					}
+			var remainingRole string
+			if vmStore != nil && vmStore.VMs[vmKey] != nil {
+				revertOrRemoveVM(vmStore, vmKey, []string{"worker"}, removeVM, logoutTailscale)
+				_ = config.SaveVMStore(vmStore)
+				if remaining := vmStore.VMs[vmKey]; remaining != nil {
+					remainingRole = remaining.RoleSummary()
 				}
-			} else if !keepHost {
-				_ = config.RemoveVM(vmKey)
 			}
 			if spec != nil && spec.ClusterDir != "" {
 				_ = os.RemoveAll(fmt.Sprintf("%s/pki/workers/%s", spec.ClusterDir, nodeName))
 			}
 
 			prog.Finish(nil)
-			_, _ = fmt.Fprintf(mustOut(cmd), "Removed worker %q.\n", nodeName)
+			if remainingRole != "" {
+				_, _ = fmt.Fprintf(mustOut(cmd), "Removed worker %q (VM %q kept in inventory as role=%s).\n", nodeName, vmKey, remainingRole)
+			} else {
+				_, _ = fmt.Fprintf(mustOut(cmd), "Removed worker %q.\n", nodeName)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&sshRaw, "ssh", "", "Override SSH target ([user@]host[:port]) if not in vms.yaml")
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "Override SSH port")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "Override SSH private key path")
-	cmd.Flags().BoolVar(&keepHost, "keep-host", false, "Keep entry in ~/.config/un/vms.yaml")
+	cmd.Flags().BoolVar(&removeVM, "remove-vm", false, "Also delete VM alias from ~/.config/un/vms.yaml (by default VM stays as stock)")
 	cmd.Flags().BoolVar(&keepNomad, "keep-nomad", false, "Only purge from Master without uninstalling Nomad on VPS")
 	cmd.Flags().BoolVar(&logoutTailscale, "logout-tailscale", false, "Also run `tailscale logout` on the VPS")
 	cmd.Flags().BoolVar(&force, "force", false, "Proceed even if node is unreachable or has host_volumes")
@@ -532,6 +526,7 @@ func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		logoutTailscale bool
 		keepContext     bool
+		removeVMs       bool
 		force           bool
 		yes             bool
 	)
@@ -594,13 +589,7 @@ func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
 			if mStore != nil {
 				for name, m := range mStore.VMs {
 					if m != nil && m.Context == spec.Name && (m.HasRole("worker") || m.HasRole("master")) {
-						if m.HasRole("db") {
-							m.RemoveRole("master")
-							m.RemoveRole("worker")
-							m.Context = ""
-						} else {
-							delete(mStore.VMs, name)
-						}
+						revertOrRemoveVM(mStore, name, []string{"master", "worker"}, removeVMs, logoutTailscale)
 					}
 				}
 				_ = config.SaveVMStore(mStore)
@@ -625,6 +614,7 @@ func newClusterDestroyCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&logoutTailscale, "logout-tailscale", false, "Also run `tailscale logout` on all cluster VPSes")
 	cmd.Flags().BoolVar(&keepContext, "keep-context", false, "Keep context entry in contexts.yaml")
+	cmd.Flags().BoolVar(&removeVMs, "remove-vms", false, "Also remove cluster VM aliases from ~/.config/un/vms.yaml (by default VMs revert to stock)")
 	cmd.Flags().BoolVar(&force, "force", false, "Continue even if a VPS is unreachable over SSH")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip interactive confirmation")
 	return cmd
@@ -819,4 +809,30 @@ func resolveWorkerTarget(client *api.Client, vmStore *config.VMStore, raw string
 		}
 	}
 	return nil, nil, err
+}
+
+func revertOrRemoveVM(st *config.VMStore, key string, rolesToDrop []string, removeVM, clearMesh bool) {
+	if st == nil {
+		return
+	}
+	vm, ok := st.VMs[key]
+	if !ok || vm == nil {
+		return
+	}
+	for _, role := range rolesToDrop {
+		vm.RemoveRole(role)
+	}
+	if removeVM && !vm.HasRole("db") && !vm.HasRole("master") && !vm.HasRole("worker") {
+		delete(st.VMs, key)
+		return
+	}
+	vm.NodeName = ""
+	if !vm.HasRole("master") && !vm.HasRole("worker") {
+		vm.Context = ""
+		vm.Env = ""
+		vm.Region = ""
+	}
+	if clearMesh {
+		vm.MeshIP = ""
+	}
 }
