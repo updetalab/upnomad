@@ -6,6 +6,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 // stepProgress prints step-by-step progress with a live elapsed timer on TTY stderr.
@@ -77,6 +79,17 @@ func (p *stepProgress) Step(step, total int, label string) {
 // Finish completes the active step (printing checkmark or error mark).
 func (p *stepProgress) Finish(err error) {
 	p.stopCurrent(err)
+}
+
+func runWithProgress(cmd *cobra.Command, quiet bool, label string, fn func() error) error {
+	if quiet {
+		return fn()
+	}
+	prog := newStepProgress(cmd.ErrOrStderr())
+	prog.Step(1, 1, label)
+	err := fn()
+	prog.Finish(err)
+	return err
 }
 
 func (p *stepProgress) stopCurrent(err error) {

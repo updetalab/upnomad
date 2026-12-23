@@ -361,8 +361,12 @@ func newDBLsCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dbs, err := db.ListDatabases(cmd.Context(), newDBRunner(host.SSH))
-			if err != nil {
+			var dbs []db.DatabaseInfo
+			if err := runWithProgress(cmd, jsonFlag, fmt.Sprintf("Querying databases on %s", host.Name), func() error {
+				var qErr error
+				dbs, qErr = db.ListDatabases(cmd.Context(), newDBRunner(host.SSH))
+				return qErr
+			}); err != nil {
 				return err
 			}
 			out := mustOut(cmd)
@@ -420,15 +424,19 @@ func newDBCreateCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 			}
 
-			res, err := db.CreateDatabase(cmd.Context(), newDBRunner(host.SSH), host, db.CreateDatabaseOptions{
-				Name:        args[0],
-				User:        userFlag,
-				Password:    passwordFlag,
-				Extensions:  exts,
-				Pooler:      pooler,
-				IfNotExists: ifNotExists,
-			})
-			if err != nil {
+			var res *db.CreateDatabaseResult
+			if err := runWithProgress(cmd, jsonFlag, fmt.Sprintf("Creating database %q on %s", args[0], host.Name), func() error {
+				var cErr error
+				res, cErr = db.CreateDatabase(cmd.Context(), newDBRunner(host.SSH), host, db.CreateDatabaseOptions{
+					Name:        args[0],
+					User:        userFlag,
+					Password:    passwordFlag,
+					Extensions:  exts,
+					Pooler:      pooler,
+					IfNotExists: ifNotExists,
+				})
+				return cErr
+			}); err != nil {
 				return err
 			}
 
@@ -514,7 +522,9 @@ func newDBDropCmd(rootOpts *rootOptions) *cobra.Command {
 					return nil
 				}
 			}
-			if err := db.DropDatabase(cmd.Context(), newDBRunner(host.SSH), dbName, userFlag, force, dropUser); err != nil {
+			if err := runWithProgress(cmd, false, fmt.Sprintf("Dropping database %q on %s", dbName, host.Name), func() error {
+				return db.DropDatabase(cmd.Context(), newDBRunner(host.SSH), dbName, userFlag, force, dropUser)
+			}); err != nil {
 				return err
 			}
 			_, _ = fmt.Fprintf(mustOut(cmd), "Dropped database %q from %s\n", dbName, host.Name)
@@ -577,8 +587,11 @@ func newDBDSNCmd(rootOpts *rootOptions) *cobra.Command {
 						return err
 					}
 				}
-				dsn, err = db.RotatePassword(cmd.Context(), newDBRunner(host.SSH), host, dbName, userName, pooler)
-				if err != nil {
+				if err := runWithProgress(cmd, jsonFlag, fmt.Sprintf("Rotating password for %q on %s", userName, host.Name), func() error {
+					var rErr error
+					dsn, rErr = db.RotatePassword(cmd.Context(), newDBRunner(host.SSH), host, dbName, userName, pooler)
+					return rErr
+				}); err != nil {
 					return err
 				}
 				if bwsKey != "" {
@@ -706,8 +719,12 @@ func newDBBackupCmd(rootOpts *rootOptions) *cobra.Command {
 			if len(args) == 1 {
 				targetDB = args[0]
 			}
-			res, err := db.RunBackup(cmd.Context(), newDBRunner(host.SSH), host, targetDB, localOnly)
-			if err != nil {
+			var res *db.BackupResult
+			if err := runWithProgress(cmd, jsonFlag, fmt.Sprintf("Running backup on %s", host.Name), func() error {
+				var bErr error
+				res, bErr = db.RunBackup(cmd.Context(), newDBRunner(host.SSH), host, targetDB, localOnly)
+				return bErr
+			}); err != nil {
 				return err
 			}
 			out := mustOut(cmd)
@@ -737,8 +754,12 @@ func newDBBackupsCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			entries, err := db.ListBackups(cmd.Context(), newDBRunner(host.SSH), host)
-			if err != nil {
+			var entries []db.BackupEntry
+			if err := runWithProgress(cmd, jsonFlag, fmt.Sprintf("Listing backups on %s", host.Name), func() error {
+				var lErr error
+				entries, lErr = db.ListBackups(cmd.Context(), newDBRunner(host.SSH), host)
+				return lErr
+			}); err != nil {
 				return err
 			}
 			out := mustOut(cmd)
@@ -796,8 +817,12 @@ func newDBRestoreCmd(rootOpts *rootOptions) *cobra.Command {
 					return nil
 				}
 			}
-			outStr, err := db.RunRestore(cmd.Context(), newDBRunner(host.SSH), host, dbName, source, createDB, clean)
-			if err != nil {
+			var outStr string
+			if err := runWithProgress(cmd, false, fmt.Sprintf("Restoring %q on %s", dbName, host.Name), func() error {
+				var rErr error
+				outStr, rErr = db.RunRestore(cmd.Context(), newDBRunner(host.SSH), host, dbName, source, createDB, clean)
+				return rErr
+			}); err != nil {
 				return err
 			}
 			_, _ = fmt.Fprint(mustOut(cmd), outStr)
