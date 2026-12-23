@@ -73,10 +73,11 @@ un vm ls
 un worker add worker-02
 
 # Inspect / drain / remove nodes or tear down the cluster cleanly
-un master ls
-un machine ls
-un machine drain worker-01 -y
-un machine rm worker-01 -y
+un machine ls                  # combined view: Masters + Workers
+un master ls                   # Nomad Masters only
+un worker ls                   # Nomad Workers only
+un worker drain worker-01 -y
+un worker rm worker-01 -y
 un cluster destroy -y
 ```
 

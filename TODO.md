@@ -9,9 +9,9 @@ Goal: prove end-to-end bootstrap on worst-case hardware (**2x 1 GB RAM / 1 Core 
 - [x] Built-in `crypto/x509` mTLS PKI generator (`ca.pem`, `server.pem`, and per-worker `client.pem`).
 - [x] `un master init` (custom SSH `user@host:port`, 1 GB swap, optional `--mesh tailscale`, Nomad server-only + ACL bootstrap, auto-saved context).
 - [x] `un worker add` (1 GB swap, Docker Engine, optional `--mesh tailscale`, Nomad client join outbound to Master `:4647`).
-- [x] `un context` (`create`, `use`, `current`, `ls`, `unset`, `rm`) & `un status` / `un master ls` / `un machine ls` / `un ls` over automatic SSH tunnel.
+- [x] `un context` (`create`, `use`, `current`, `ls`, `unset`, `rm`), `un status`, `un master ls`, `un worker ls`, combined `un machine ls` (Masters + Workers), and `un ls` over automatic SSH tunnel.
 - [x] VM alias registry (`un vm register`, `ls`, `rm`, `ssh` in `~/.config/un/vms.yaml`), SSH key & Tailscale key inheritance from active context, `~/.ssh/config` port passthrough, auto-`.pub` injection (`--copy-id`), and fast core Docker Engine install.
-- [x] Node & cluster teardown (`un machine drain`, `un machine ready`, `un machine rm`, `un cluster destroy`).
+- [x] Node & cluster teardown (`un worker drain`, `un worker ready`, `un worker rm`, `un cluster destroy`).
 - [x] `un db` standalone dedicated PostgreSQL VPS provisioning & lifecycle (`init-node`, `hosts`, `use`, `rm`, `ls`, `create`, `drop`, `dsn`, `psql`, `backup`, `backups`, `restore`) with Tailscale/direct bind, PgBouncer (`auth_query`), S3/`rclone` backup sync, and optional BWS (`--bws-key`).
 - [x] Validate end-to-end provisioning on 2x live 1 GB NAT VPSes.
 
@@ -54,8 +54,8 @@ Goal: generalize provisioning across non-NAT, NAT, and hybrid clusters with opti
 ## `v0.4` — Cluster Health & Ingress Automation
 Goal: safe day-to-day auditing and automated ingress routing.
 
-- [x] `un machine drain <node>` and `un machine ready <node>` for safe workload evacuation before server maintenance.
-- [x] `un machine rm <node>` (drain + uninstall Nomad + purge node with explicit safeguards for stateful/storage nodes) & `un cluster destroy`.
+- [x] `un worker drain <node>` and `un worker ready <node>` for safe workload evacuation before server maintenance.
+- [x] `un worker rm <node>` (drain + uninstall Nomad + purge node with explicit safeguards for stateful/storage nodes) & `un cluster destroy`.
 - [ ] `un doctor` — one-command cluster health audit:
   - mTLS certificate expiration checks (`ca.pem`, server, and client certs).
   - Server quorum and cross-node mesh reachability.

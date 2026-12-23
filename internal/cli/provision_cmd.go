@@ -144,9 +144,15 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "worker",
-		Short: "Provision and join Nomad Worker (client) nodes",
+		Short: "Provision, inspect, drain, and remove Nomad Worker (client) nodes",
 	}
-	cmd.AddCommand(newWorkerAddCmd(rootOpts))
+	cmd.AddCommand(
+		newWorkerAddCmd(rootOpts),
+		newWorkerLsCmd(rootOpts),
+		newWorkerDrainCmd(rootOpts),
+		newWorkerReadyCmd(rootOpts),
+		newWorkerRmCmd(rootOpts),
+	)
 	return cmd
 }
 
@@ -248,7 +254,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(out, "Nomad Worker %q provisioned and joined Master (%s)!\n", res.NodeName, res.MasterRPC)
 			_, _ = fmt.Fprintf(out, "  Advertise : %s\n", res.AdvertiseIP)
-			_, _ = fmt.Fprintf(out, "\nVerify with: un machine ls\n")
+			_, _ = fmt.Fprintf(out, "\nVerify with: un worker ls (or un machine ls)\n")
 			return nil
 		},
 	}

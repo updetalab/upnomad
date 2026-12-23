@@ -173,4 +173,11 @@ func TestImprovedCLIErrorMessages(t *testing.T) {
 	if err3 == nil || !strings.Contains(err3.Error(), "un vm register worker01") {
 		t.Fatalf("expected example hint for vm register, got: %v", err3)
 	}
+
+	cmd4 := NewRootCmd()
+	cmd4.SetArgs([]string{"worker", "rm"})
+	err4 := cmd4.Execute()
+	if err4 == nil || !strings.Contains(err4.Error(), "un worker rm worker-01") {
+		t.Fatalf("expected example hint for worker rm, got: %v", err4)
+	}
 }

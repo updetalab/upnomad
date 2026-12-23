@@ -62,7 +62,7 @@ Created/updated by `un db init-node` and `un db use`.
 
 ## 2. Remote VPS Files (Nomad Nodes)
 
-Provisioned by `un master init` and `un worker add` (and removed by `un machine rm` / `un cluster destroy`):
+Provisioned by `un master init` and `un worker add` (and removed by `un worker rm` / `un cluster destroy`):
 
 | Remote Path | Purpose |
 | :--- | :--- |

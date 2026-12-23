@@ -56,24 +56,7 @@ func newMasterLsCmd(rootOpts *rootOptions) *cobra.Command {
 				_, _ = fmt.Fprintln(out, "No Nomad Master (server) members found.")
 				return nil
 			}
-			rows := make([][]string, 0, len(members))
-			for _, m := range members {
-				isLeader := "false"
-				if leader != "" && strings.HasPrefix(leader, m.Addr+":") {
-					isLeader = "true"
-				}
-				rows = append(rows, []string{
-					m.Name,
-					m.Addr,
-					strconv.Itoa(int(m.Port)),
-					m.Status,
-					isLeader,
-					valueOrDash(m.Tags["build"]),
-					valueOrDash(m.Tags["dc"]),
-					valueOrDash(m.Tags["region"]),
-				})
-			}
-			printTable(out, []string{"NAME", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}, rows)
+			printTable(out, []string{"NAME", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}, buildMasterRows(members, leader))
 			return nil
 		},
 	}
@@ -84,18 +67,119 @@ func newMasterLsCmd(rootOpts *rootOptions) *cobra.Command {
 func newMachineCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "machine",
-		Short: "Inspect, drain, and remove live Nomad worker nodes",
+		Short: "Common cluster node commands across Masters and Workers",
 	}
-	cmd.AddCommand(
-		newMachineLsCmd(rootOpts),
-		newMachineDrainCmd(rootOpts),
-		newMachineReadyCmd(rootOpts),
-		newMachineRmCmd(rootOpts),
-	)
+	cmd.AddCommand(newMachineLsCmd(rootOpts))
 	return cmd
 }
 
 func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
+	var jsonFlag bool
+	cmd := &cobra.Command{
+		Use:   "ls",
+		Short: "List all Nomad nodes in the cluster (Masters and Workers)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			sess, err := tunnel.Open(cmd.Context(), spec)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+
+			client, err := tunnel.NewNomadClient(sess.Address, spec)
+			if err != nil {
+				return err
+			}
+			membersResp, err := client.Agent().Members()
+			if err != nil {
+				return fmt.Errorf("query server members: %w", err)
+			}
+			leader, _ := client.Status().Leader()
+			nodes, _, err := client.Nodes().List(nil)
+			if err != nil {
+				return fmt.Errorf("list worker nodes: %w", err)
+			}
+
+			members := append([]*api.AgentMember(nil), membersResp.Members...)
+			sort.Slice(members, func(i, j int) bool { return members[i].Name < members[j].Name })
+			sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+
+			out := mustOut(cmd)
+			if jsonFlag {
+				return printJSON(out, map[string]any{
+					"leader":  leader,
+					"servers": members,
+					"workers": nodes,
+				})
+			}
+
+			_, _ = fmt.Fprintln(out, "=== Masters (Nomad Servers) ===")
+			if len(members) == 0 {
+				_, _ = fmt.Fprintln(out, "No Nomad Master (server) members found.")
+			} else {
+				printTable(out, []string{"NAME", "ADDRESS", "PORT", "STATUS", "LEADER", "BUILD", "DC", "REGION"}, buildMasterRows(members, leader))
+			}
+
+			_, _ = fmt.Fprintln(out, "\n=== Workers (Nomad Clients) ===")
+			if len(nodes) == 0 {
+				_, _ = fmt.Fprintln(out, "No worker (client) nodes joined yet. Join one via `un worker add <vm_or_ssh>`.")
+			} else {
+				printTable(out, []string{"ID", "NAME", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}, buildWorkerRows(client, nodes))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
+	return cmd
+}
+
+func buildMasterRows(members []*api.AgentMember, leader string) [][]string {
+	rows := make([][]string, 0, len(members))
+	for _, m := range members {
+		isLeader := "false"
+		if leader != "" && strings.HasPrefix(leader, m.Addr+":") {
+			isLeader = "true"
+		}
+		rows = append(rows, []string{
+			m.Name,
+			m.Addr,
+			strconv.Itoa(int(m.Port)),
+			m.Status,
+			isLeader,
+			valueOrDash(m.Tags["build"]),
+			valueOrDash(m.Tags["dc"]),
+			valueOrDash(m.Tags["region"]),
+		})
+	}
+	return rows
+}
+
+func buildWorkerRows(client *api.Client, nodes []*api.NodeListStub) [][]string {
+	rows := make([][]string, 0, len(nodes))
+	for _, n := range nodes {
+		envVal, regVal := "", ""
+		if full, _, infoErr := client.Nodes().Info(n.ID, nil); infoErr == nil && full != nil {
+			envVal = full.Meta["env"]
+			regVal = full.Meta["region"]
+		}
+		rows = append(rows, []string{
+			shortID(n.ID),
+			n.Name,
+			n.Datacenter,
+			n.Status,
+			n.SchedulingEligibility,
+			valueOrDash(envVal),
+			valueOrDash(regVal),
+			valueOrDash(n.Address),
+		})
+	}
+	return rows
+}
+
+func newWorkerLsCmd(rootOpts *rootOptions) *cobra.Command {
 	var jsonFlag bool
 	cmd := &cobra.Command{
 		Use:   "ls",
@@ -117,7 +201,7 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			nodes, _, err := client.Nodes().List(nil)
 			if err != nil {
-				return fmt.Errorf("list nomad nodes: %w", err)
+				return fmt.Errorf("list worker nodes: %w", err)
 			}
 			sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 
@@ -126,30 +210,10 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 				return printJSON(out, nodes)
 			}
 			if len(nodes) == 0 {
-				_, _ = fmt.Fprintln(out, "No worker (client) nodes joined yet. Run `un master ls` for servers, `un vm ls` for registered VMs, or join a worker via `un worker add <vm_or_ssh>`.")
+				_, _ = fmt.Fprintln(out, "No worker (client) nodes joined yet. Join one via `un worker add <vm_or_ssh>`.")
 				return nil
 			}
-
-			rows := make([][]string, 0, len(nodes))
-			for _, n := range nodes {
-				envVal, regVal := "", ""
-				if full, _, infoErr := client.Nodes().Info(n.ID, nil); infoErr == nil && full != nil {
-					envVal = full.Meta["env"]
-					regVal = full.Meta["region"]
-				}
-				rows = append(rows, []string{
-					shortID(n.ID),
-					n.Name,
-					n.Datacenter,
-					n.Status,
-					n.SchedulingEligibility,
-					valueOrDash(envVal),
-					valueOrDash(regVal),
-					valueOrDash(n.Address),
-				})
-			}
-			printTable(out, []string{"ID", "NAME", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}, rows)
-			_, _ = fmt.Fprintln(out, "\nNote: `un machine ls` lists Nomad worker (client) nodes only. Run `un master ls` for servers or `un vm ls` for saved VMs.")
+			printTable(out, []string{"ID", "NAME", "DC", "STATUS", "ELIGIBILITY", "ENV", "REGION", "ADDRESS"}, buildWorkerRows(client, nodes))
 			return nil
 		},
 	}
@@ -157,7 +221,7 @@ func newMachineLsCmd(rootOpts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func newMachineDrainCmd(rootOpts *rootOptions) *cobra.Command {
+func newWorkerDrainCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		deadline     time.Duration
 		ignoreSystem bool
@@ -166,7 +230,7 @@ func newMachineDrainCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "drain <node_name_or_id>",
 		Short: "Drain allocations off a Nomad worker node before maintenance or removal",
-		Args:  requireExactArg("un machine drain worker-01"),
+		Args:  requireExactArg("un worker drain worker-01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
 			if err != nil {
@@ -208,11 +272,11 @@ func newMachineDrainCmd(rootOpts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func newMachineReadyCmd(rootOpts *rootOptions) *cobra.Command {
+func newWorkerReadyCmd(rootOpts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "ready <node_name_or_id>",
 		Short: "Disable drain and re-enable scheduling on a Nomad worker node",
-		Args:  requireExactArg("un machine ready worker-01"),
+		Args:  requireExactArg("un worker ready worker-01"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
 			if err != nil {
@@ -240,7 +304,7 @@ func newMachineReadyCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 }
 
-func newMachineRmCmd(rootOpts *rootOptions) *cobra.Command {
+func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 	var (
 		sshRaw          string
 		sshPort         int
@@ -255,7 +319,7 @@ func newMachineRmCmd(rootOpts *rootOptions) *cobra.Command {
 		Use:     "rm <node_name_or_id>",
 		Aliases: []string{"remove"},
 		Short:   "Drain, uninstall Nomad on the VPS, and purge a worker node from Master",
-		Args:    requireExactArg("un machine rm worker-01 -y"),
+		Args:    requireExactArg("un worker rm worker-01 -y"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			targetName := strings.TrimSpace(args[0])
 			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
