@@ -160,6 +160,15 @@ func formatQuotedArgs(args []string) string {
 	return strings.Join(quoted, ", ")
 }
 
+func formatArgError(cmd *cobra.Command, summary, example string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n  usage  : %s\n  example: %s", summary, cmd.UseLine(), example)
+	if usages := strings.TrimRight(cmd.NonInheritedFlags().FlagUsages(), "\n"); usages != "" {
+		fmt.Fprintf(&b, "\n  flags  :\n%s", usages)
+	}
+	return fmt.Errorf("%s", b.String())
+}
+
 func requireExactArgs(expected int, example string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if len(args) == expected {
@@ -183,15 +192,11 @@ func requireExactArgs(expected int, example string) cobra.PositionalArgs {
 				}
 				providedDesc = fmt.Sprintf(" (got %s)", strings.Join(parts, ", "))
 			}
-			return fmt.Errorf(
-				"missing required argument(s) %s for `%s`%s\n  usage  : %s\n  example: %s",
-				missingDesc, cmd.CommandPath(), providedDesc, cmd.UseLine(), example,
-			)
+			summary := fmt.Sprintf("missing required argument(s) %s for `%s`%s", missingDesc, cmd.CommandPath(), providedDesc)
+			return formatArgError(cmd, summary, example)
 		}
-		return fmt.Errorf(
-			"unexpected extra argument(s) %s for `%s` (expected %d)\n  usage  : %s\n  example: %s",
-			formatQuotedArgs(args[expected:]), cmd.CommandPath(), expected, cmd.UseLine(), example,
-		)
+		summary := fmt.Sprintf("unexpected extra argument(s) %s for `%s` (expected %d)", formatQuotedArgs(args[expected:]), cmd.CommandPath(), expected)
+		return formatArgError(cmd, summary, example)
 	}
 }
 
@@ -209,9 +214,7 @@ func requireMinArgs(minimum int, example string) cobra.PositionalArgs {
 		if len(placeholders) >= minimum {
 			missingDesc = strings.Join(placeholders[len(args):minimum], ", ")
 		}
-		return fmt.Errorf(
-			"missing required argument(s) %s for `%s`\n  usage  : %s\n  example: %s",
-			missingDesc, cmd.CommandPath(), cmd.UseLine(), example,
-		)
+		summary := fmt.Sprintf("missing required argument(s) %s for `%s`", missingDesc, cmd.CommandPath())
+		return formatArgError(cmd, summary, example)
 	}
 }

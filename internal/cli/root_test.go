@@ -66,14 +66,20 @@ func TestCLIUnknownSubcommandAndMissingArgsDifferentiation(t *testing.T) {
 		}
 	})
 
-	t.Run("vm register with 1 arg identifies missing SSH target and shows provided name", func(t *testing.T) {
+	t.Run("vm register with 1 arg identifies missing SSH target and shows provided name and flags", func(t *testing.T) {
 		_, _, err := runCLIForTest("vm", "register", "dd")
 		if err == nil {
 			t.Fatalf("expected missing target error")
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "missing required argument(s) <user@host[:port]>") || !strings.Contains(msg, `<name>="dd"`) {
-			t.Fatalf("expected specific missing arg message, got: %s", msg)
+		if !strings.Contains(msg, "missing required argument(s) <user@host[:port]>") ||
+			!strings.Contains(msg, `<name>="dd"`) ||
+			!strings.Contains(msg, "flags  :") ||
+			!strings.Contains(msg, "--role") {
+			t.Fatalf("expected specific missing arg message with flags, got: %s", msg)
+		}
+		if strings.Contains(msg, "example: un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --copy-id") {
+			t.Fatalf("base example should not require --copy-id, got: %s", msg)
 		}
 	})
 

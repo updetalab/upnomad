@@ -38,7 +38,18 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 		Use:     "register <name> <user@host[:port]>",
 		Aliases: []string{"add"},
 		Short:   "Verify SSH/sudo access (auto-injecting .pub key if needed) and save a VM alias",
-		Args:    requireExactArgs(2, "un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --copy-id"),
+		Example: strings.Trim(`
+  # Register a fresh stock VPS (for later use with master init / worker add / db init-node)
+  un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519
+
+  # Register an existing Master or Worker with role & metadata labels
+  un vm register master01 ubuntu@203.0.113.10:20187 -i ~/.ssh/updeta_vm --role master
+  un vm register worker-01 ubuntu@203.0.113.11:20250 -i ~/.ssh/updeta_vm --role worker --env staging --region nat-lab
+
+  # Auto-copy matching .pub key via SSH password if key auth is not yet installed
+  un vm register worker02 ubuntu@203.0.113.12:20251 -i ~/.ssh/updeta_vm --copy-id
+`, "\n"),
+		Args: requireExactArgs(2, "un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			activeCtx, _, err := config.ResolveActiveContext(rootOpts.contextName)
@@ -89,7 +100,7 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path (defaults to active context / ~/.ssh/id_ed25519)")
-	cmd.Flags().StringVar(&role, "role", "stock", "Intended role (`stock` | `master` | `worker` | `db`)")
+	cmd.Flags().StringVar(&role, "role", "stock", "Intended role (stock | master | worker | db)")
 	cmd.Flags().StringVar(&env, "env", "", "Optional environment label")
 	cmd.Flags().StringVar(&region, "region", "", "Optional region label")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password without prompting")
@@ -154,7 +165,7 @@ func newVMLsCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (`stock` | `master` | `worker` | `db`)")
+	cmd.Flags().StringVar(&roleFilter, "role", "", "Filter by role (stock | master | worker | db)")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
