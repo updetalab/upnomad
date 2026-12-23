@@ -9,6 +9,7 @@ import (
 	"github.com/updetalab/upnomad/internal/config"
 	"github.com/updetalab/upnomad/internal/provisioner"
 	"github.com/updetalab/upnomad/internal/sshx"
+	"github.com/updetalab/upnomad/internal/tunnel"
 )
 
 func newMasterCmd(rootOpts *rootOptions) *cobra.Command {
@@ -19,6 +20,8 @@ func newMasterCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.AddCommand(
 		newMasterInitCmd(rootOpts),
 		newMasterLsCmd(rootOpts),
+		newMasterEnableWorkerCmd(rootOpts),
+		newMasterDisableWorkerCmd(rootOpts),
 	)
 	return cmd
 }
@@ -36,6 +39,10 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 		advertiseIP     string
 		swapMB          int
 		nomadVersion    string
+		env             string
+		region          string
+		withWorker      bool
+		forceSpecs      bool
 		copyID          bool
 		dryRun          bool
 		forcePKI        bool
@@ -98,6 +105,10 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				AdvertiseIP:      advertiseIP,
 				SwapMB:           swapMB,
 				NomadVersion:     nomadVersion,
+				WithWorker:       withWorker,
+				Env:              env,
+				Region:           region,
+				ForceSpecs:       forceSpecs,
 				DryRun:           dryRun,
 				ForcePKI:         forcePKI,
 				OnStep:           onStep,
@@ -119,7 +130,12 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 			_, _ = fmt.Fprintf(out, "  Advertise : %s\n", res.AdvertiseIP)
 			_, _ = fmt.Fprintf(out, "  CA Cert   : %s\n", res.CACertPath)
 			_, _ = fmt.Fprintf(out, "  Token     : %s\n", res.TokenPath)
-			_, _ = fmt.Fprintf(out, "\nNext: run `un status` or join a worker via `un worker add <user@host[:port]>`\n")
+			if withWorker {
+				_, _ = fmt.Fprintf(out, "  Worker    : enabled (colocated on Master; env=%s, region=%s)\n", env, region)
+				_, _ = fmt.Fprintf(out, "\nNext: run `un status`, `un machine ls`, or `un deploy`\n")
+			} else {
+				_, _ = fmt.Fprintf(out, "\nNext: run `un status` or join a worker via `un worker add <user@host[:port]>`\n")
+			}
 			return nil
 		},
 	}
@@ -135,9 +151,149 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&advertiseIP, "advertise-ip", "", "Explicit advertise IP override")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
 	cmd.Flags().StringVar(&nomadVersion, "nomad-version", provisioner.DefaultNomadVersion, "HashiCorp Nomad version to install")
+	cmd.Flags().BoolVar(&withWorker, "with-worker", false, "Also enable Nomad Worker (client + Docker) on this Master VPS (requires >= 1800 MB RAM)")
+	cmd.Flags().StringVar(&env, "env", "staging", "Node metadata env label when --with-worker is set")
+	cmd.Flags().StringVar(&region, "region", "default", "Node metadata region label when --with-worker is set")
+	cmd.Flags().BoolVar(&forceSpecs, "force", false, "Allow --with-worker even if VPS RAM/CPU is below recommended minimum")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered nomad.hcl without touching the VPS")
 	cmd.Flags().BoolVar(&forcePKI, "force-pki", false, "Regenerate CA certificate even if one already exists")
+	return cmd
+}
+
+func newMasterEnableWorkerCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		nodeName   string
+		env        string
+		region     string
+		forceSpecs bool
+		dryRun     bool
+	)
+	cmd := &cobra.Command{
+		Use:   "enable-worker",
+		Short: "Enable colocated Worker (client + Docker) mode on the active Master VPS",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			if spec.SSH == nil || strings.TrimSpace(spec.SSH.Host) == "" {
+				return fmt.Errorf("context %q has no Master SSH target configured", spec.Name)
+			}
+
+			var prog *stepProgress
+			var onStep func(int, int, string)
+			if !dryRun {
+				prog = newStepProgress(cmd.ErrOrStderr())
+				onStep = prog.Step
+			}
+
+			res, err := provisioner.EnableMasterWorker(cmd.Context(), &sshx.CLI{Target: *spec.SSH}, provisioner.MasterWorkerOptions{
+				MasterContext: spec,
+				NodeName:      nodeName,
+				Env:           env,
+				Region:        region,
+				ForceSpecs:    forceSpecs,
+				DryRun:        dryRun,
+				OnStep:        onStep,
+			})
+			if prog != nil {
+				prog.Finish(err)
+			}
+			if err != nil {
+				return err
+			}
+
+			out := mustOut(cmd)
+			if dryRun {
+				_, _ = fmt.Fprintf(out, "# Dry-run Master+Worker plan (context=%s, advertise=%s)\n\n%s", res.ContextName, res.AdvertiseIP, res.HCL)
+				return nil
+			}
+			_, _ = fmt.Fprintf(out, "Worker scheduling enabled on Master (%s; env=%s, region=%s).\n", res.ContextName, env, region)
+			_, _ = fmt.Fprintf(out, "Verify with: un machine ls\n")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&nodeName, "name", "", "Override Master node name (defaults to context master_node)")
+	cmd.Flags().StringVar(&env, "env", "staging", "Node metadata env label")
+	cmd.Flags().StringVar(&region, "region", "default", "Node metadata region label")
+	cmd.Flags().BoolVar(&forceSpecs, "force", false, "Bypass Master RAM/CPU minimum spec check")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered mixed nomad.hcl without modifying the Master")
+	return cmd
+}
+
+func newMasterDisableWorkerCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		nodeName string
+		dryRun   bool
+		yes      bool
+	)
+	cmd := &cobra.Command{
+		Use:   "disable-worker",
+		Short: "Drain colocated workloads and revert the Master node to server-only mode",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			if spec.SSH == nil || strings.TrimSpace(spec.SSH.Host) == "" {
+				return fmt.Errorf("context %q has no Master SSH target configured", spec.Name)
+			}
+			if !dryRun && !yes {
+				ok, err := confirmPrompt(cmd, fmt.Sprintf("Drain colocated workloads and revert Master (%s) to server-only mode?", spec.Name))
+				if err != nil {
+					return err
+				}
+				if !ok {
+					_, _ = fmt.Fprintln(mustOut(cmd), "Cancelled.")
+					return nil
+				}
+			}
+
+			var runner = &sshx.CLI{Target: *spec.SSH}
+			var res *provisioner.MasterResult
+			if dryRun {
+				res, err = provisioner.DisableMasterWorker(cmd.Context(), runner, nil, provisioner.MasterWorkerOptions{
+					MasterContext: spec,
+					NodeName:      nodeName,
+					DryRun:        true,
+				})
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(mustOut(cmd), "# Dry-run server-only Master plan (context=%s, advertise=%s)\n\n%s", res.ContextName, res.AdvertiseIP, res.HCL)
+				return nil
+			}
+
+			sess, err := tunnel.Open(cmd.Context(), spec)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+			client, err := tunnel.NewNomadClient(sess.Address, spec)
+			if err != nil {
+				return err
+			}
+
+			prog := newStepProgress(cmd.ErrOrStderr())
+			res, err = provisioner.DisableMasterWorker(cmd.Context(), runner, client, provisioner.MasterWorkerOptions{
+				MasterContext: spec,
+				NodeName:      nodeName,
+				OnStep:        prog.Step,
+			})
+			prog.Finish(err)
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(mustOut(cmd), "Master (%s) reverted to dedicated server-only mode.\n", res.ContextName)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&nodeName, "name", "", "Override Master node name (defaults to context master_node)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered server-only nomad.hcl without modifying the Master")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip interactive confirmation")
 	return cmd
 }
 

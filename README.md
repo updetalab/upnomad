@@ -64,6 +64,12 @@ un context create staging \
 #    (auto-injects .pub SSH key if needed and saves SSH key + Tailscale key to context)
 un master init ubuntu@203.0.113.10:20187 -i ~/.ssh/id_ed25519 --name master-01
 
+# Optional single-VPS / fallback mode (verifies >= 1800 MB RAM & CPU, pass --force to override):
+un master init ubuntu@203.0.113.10:20187 -i ~/.ssh/id_ed25519 --with-worker --env staging --region id-jkt
+# Or toggle worker scheduling later on an existing Master:
+un master enable-worker --env staging
+un master disable-worker -y
+
 # 2. Join a second VPS (automatically inherits SSH key & Tailscale key from active context)
 un worker add ubuntu@203.0.113.11:20188 --name worker-01 --env prod --region jakarta
 

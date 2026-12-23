@@ -10,19 +10,31 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/hashicorp/nomad/api"
 	"github.com/updetalab/upnomad/internal/config"
 	"github.com/updetalab/upnomad/internal/pki"
 	"github.com/updetalab/upnomad/internal/sshx"
 )
 
 const (
-	DefaultNomadVersion = "2.0.7"
-	DefaultSwapMB       = 1024
-	remoteTLSDir        = "/etc/nomad.d/tls"
-	remoteNomadHCL      = "/etc/nomad.d/nomad.hcl"
+	DefaultNomadVersion    = "2.0.7"
+	DefaultSwapMB          = 1024
+	MinMixedMasterRAMMB    = 1800
+	MinMixedMasterCPUCores = 1
+	MixedMasterReservedMB  = 384
+	remoteTLSDir           = "/etc/nomad.d/tls"
+	remoteNomadHCL         = "/etc/nomad.d/nomad.hcl"
 )
+
+// HostSpecs holds detected hardware resources from a remote Linux VPS.
+type HostSpecs struct {
+	RAMMB    int
+	CPUCores int
+}
 
 // MasterOptions configures `un master init`.
 type MasterOptions struct {
@@ -35,6 +47,10 @@ type MasterOptions struct {
 	AdvertiseIP      string
 	SwapMB           int
 	NomadVersion     string
+	WithWorker       bool
+	Env              string
+	Region           string
+	ForceSpecs       bool
 	DryRun           bool
 	ForcePKI         bool
 	SaveTailscaleKey bool
@@ -84,15 +100,65 @@ type WorkerResult struct {
 	HCL         string
 }
 
-// RenderMasterHCL builds the `/etc/nomad.d/nomad.hcl` configuration for a dedicated Nomad server.
+// RenderMasterHCL builds `/etc/nomad.d/nomad.hcl` for a dedicated server-only Nomad Master.
 func RenderMasterHCL(datacenter, nodeName, advertiseIP string, verifyHTTPSClient bool) string {
-	return fmt.Sprintf(`# Managed by upnomad (v0.0.1) — Nomad server-only config
+	return RenderMasterConfig(MasterOptions{
+		Datacenter: datacenter,
+		NodeName:   nodeName,
+	}, advertiseIP, verifyHTTPSClient)
+}
+
+// RenderMasterConfig builds `/etc/nomad.d/nomad.hcl` for either server-only or mixed Master+Worker mode.
+func RenderMasterConfig(opts MasterOptions, advertiseIP string, verifyHTTPSClient bool) string {
+	clientBlock := "client {\n  enabled = false\n}"
+	dockerPlugin := ""
+	roleComment := "Nomad server-only config"
+	bindAddr := "0.0.0.0"
+
+	if opts.WithWorker {
+		roleComment = "Nomad mixed server+worker config"
+		env := opts.Env
+		if env == "" {
+			env = "staging"
+		}
+		region := opts.Region
+		if region == "" {
+			region = "default"
+		}
+		ifaceLine := ""
+		meshNetBlock := ""
+		if opts.Mesh == "tailscale" {
+			ifaceLine = "\n  network_interface = \"tailscale0\""
+			meshNetBlock = "\n  host_network \"mesh\" {\n    interface = \"tailscale0\"\n  }\n"
+		}
+		clientBlock = fmt.Sprintf(`client {
+  enabled = true%s
+%s
+  meta {
+    env    = %q
+    region = %q
+  }
+
+  reserved {
+    memory = %d
+  }
+}`, ifaceLine, meshNetBlock, env, region, MixedMasterReservedMB)
+		dockerPlugin = `
+plugin "docker" {
+  config {
+    allow_privileged = false
+  }
+}
+`
+	}
+
+	return fmt.Sprintf(`# Managed by upnomad (v0.0.1) — %s
 datacenter = %q
 region     = "global"
 data_dir   = "/opt/nomad/data"
 name       = %q
 
-bind_addr = "0.0.0.0"
+bind_addr = %q
 
 advertise {
   http = "%s:4646"
@@ -105,10 +171,8 @@ server {
   bootstrap_expect = 1
 }
 
-client {
-  enabled = false
-}
-
+%s
+%s
 acl {
   enabled = true
 }
@@ -124,7 +188,7 @@ tls {
   verify_server_hostname = true
   verify_https_client    = %t
 }
-`, datacenter, nodeName, advertiseIP, advertiseIP, advertiseIP, verifyHTTPSClient)
+`, roleComment, opts.Datacenter, opts.NodeName, bindAddr, advertiseIP, advertiseIP, advertiseIP, clientBlock, dockerPlugin, verifyHTTPSClient)
 }
 
 // RenderWorkerHCL builds `/etc/nomad.d/nomad.hcl` for a Docker-capable Nomad client.
@@ -236,7 +300,7 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 				adv = opts.Target.Host
 			}
 		}
-		hcl := RenderMasterHCL(opts.Datacenter, opts.NodeName, adv, false)
+		hcl := RenderMasterConfig(opts, adv, false)
 		return &MasterResult{
 			ContextName: opts.ContextName,
 			ClusterDir:  clusterDir,
@@ -247,16 +311,38 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		}, nil
 	}
 
-	const totalSteps = 6
+	totalSteps := 6
+	if opts.WithWorker {
+		totalSteps = 7
+	}
+	if opts.WithWorker {
+		specs, specErr := InspectHostSpecs(ctx, runner)
+		if specErr != nil {
+			return nil, specErr
+		}
+		if err := ValidateMixedMasterSpecs(specs, opts.ForceSpecs); err != nil {
+			return nil, err
+		}
+	}
+
 	reportStep(opts.OnStep, 1, totalSteps, "Preparing base system & swap")
 	if _, err := runner.Run(ctx, BaseSystemScript(opts.SwapMB)); err != nil {
 		return nil, fmt.Errorf("prepare base system: %w", err)
 	}
 
+	stepIdx := 2
+	if opts.WithWorker {
+		reportStep(opts.OnStep, stepIdx, totalSteps, "Installing Docker Engine for Master+Worker mode")
+		if _, err := runner.Run(ctx, DockerInstallScript(false)); err != nil {
+			return nil, fmt.Errorf("install docker on master: %w", err)
+		}
+		stepIdx++
+	}
+
 	var meshIP string
 	advertiseIP := opts.AdvertiseIP
 	if opts.Mesh == "tailscale" {
-		reportStep(opts.OnStep, 2, totalSteps, "Installing Tailscale and joining mesh")
+		reportStep(opts.OnStep, stepIdx, totalSteps, "Installing Tailscale and joining mesh")
 		ip, err := resolveTailscaleMeshIP(ctx, runner, opts.NodeName, opts.TailscaleAuthKey, opts.Target)
 		if err != nil {
 			return nil, err
@@ -266,13 +352,15 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 			advertiseIP = meshIP
 		}
 	} else {
-		reportStep(opts.OnStep, 2, totalSteps, "Resolving advertise IP")
+		reportStep(opts.OnStep, stepIdx, totalSteps, "Resolving advertise IP")
 		if advertiseIP == "" {
 			advertiseIP = opts.Target.Host
 		}
 	}
+	stepIdx++
 
-	reportStep(opts.OnStep, 3, totalSteps, "Generating mTLS CA and server certificates")
+	reportStep(opts.OnStep, stepIdx, totalSteps, "Generating mTLS CA and server certificates")
+	stepIdx++
 	caCert, caKey, err := ensureCA(pkiDir, opts.ForcePKI)
 	if err != nil {
 		return nil, err
@@ -284,9 +372,13 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 			ips = append(ips, parsed)
 		}
 	}
+	dnsNames := []string{"server.global.nomad", "localhost", opts.NodeName}
+	if opts.WithWorker {
+		dnsNames = append(dnsNames, "client.global.nomad")
+	}
 	srvCert, srvKey, err := pki.IssueLeaf(caCert, caKey, pki.LeafSpec{
 		CommonName:  "server.global.nomad",
-		DNSNames:    []string{"server.global.nomad", "localhost", opts.NodeName},
+		DNSNames:    dnsNames,
 		IPAddresses: ips,
 	})
 	if err != nil {
@@ -296,7 +388,8 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		return nil, err
 	}
 
-	reportStep(opts.OnStep, 4, totalSteps, "Installing Nomad "+opts.NomadVersion+" and uploading mTLS config")
+	reportStep(opts.OnStep, stepIdx, totalSteps, "Installing Nomad "+opts.NomadVersion+" and uploading mTLS config")
+	stepIdx++
 	if _, err := runner.Run(ctx, NomadInstallScript(opts.NomadVersion)); err != nil {
 		return nil, fmt.Errorf("install nomad binary: %w", err)
 	}
@@ -310,21 +403,26 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		return nil, err
 	}
 
-	hcl := RenderMasterHCL(opts.Datacenter, opts.NodeName, advertiseIP, false)
+	hcl := RenderMasterConfig(opts, advertiseIP, false)
 	if err := runner.Upload(ctx, remoteNomadHCL, "0644", []byte(hcl)); err != nil {
 		return nil, err
 	}
 
-	reportStep(opts.OnStep, 5, totalSteps, "Starting Nomad server & firewall")
-	rpcRule := fmt.Sprintf("ufw allow 4647/tcp || true")
+	reportStep(opts.OnStep, stepIdx, totalSteps, "Starting Nomad server & firewall")
+	stepIdx++
+	rpcRule := "ufw allow 4647/tcp || true"
 	if opts.Mesh == "tailscale" {
-		rpcRule = "ufw allow in on tailscale0 to any port 4647 proto tcp || true"
+		if opts.WithWorker {
+			rpcRule = "ufw allow in on tailscale0 to any port 4646:4648 proto tcp || true"
+		} else {
+			rpcRule = "ufw allow in on tailscale0 to any port 4647 proto tcp || true"
+		}
 	}
 	if _, err := runner.Run(ctx, SystemdAndFirewallScript(opts.Target.Port, rpcRule)); err != nil {
 		return nil, fmt.Errorf("start nomad server: %w", err)
 	}
 
-	reportStep(opts.OnStep, 6, totalSteps, "Bootstrapping Nomad ACL & saving context")
+	reportStep(opts.OnStep, stepIdx, totalSteps, "Bootstrapping Nomad ACL & saving context")
 	secretID, err := bootstrapACLRemote(ctx, runner, tokenPath)
 	if err != nil {
 		return nil, err
@@ -353,6 +451,7 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		CACert:       filepath.Join(pkiDir, "ca.pem"),
 		TokenFile:    tokenPath,
 		ClusterDir:   clusterDir,
+		MasterNode:   opts.NodeName,
 		MeshIP:       meshIP,
 		TailscaleKey: savedTSKey,
 	}
@@ -365,6 +464,8 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		SSH:     sshCopy,
 		Role:    "master",
 		Context: opts.ContextName,
+		Env:     opts.Env,
+		Region:  opts.Region,
 		MeshIP:  meshIP,
 	}); err != nil {
 		return nil, err
@@ -626,4 +727,283 @@ func lastNonEmptyLine(s string) string {
 		}
 	}
 	return ""
+}
+
+// MasterWorkerOptions configures toggling worker (client) scheduling on an existing Master node.
+type MasterWorkerOptions struct {
+	MasterContext *config.ContextSpec
+	NodeName      string
+	Env           string
+	Region        string
+	ForceSpecs    bool
+	DryRun        bool
+	OnStep        func(step, total int, label string)
+}
+
+// InspectHostSpecs queries total RAM (in MiB) and CPU core count on a remote Linux host via SSH.
+func InspectHostSpecs(ctx context.Context, runner sshx.Runner) (*HostSpecs, error) {
+	out, err := runner.Run(ctx, `awk '/^MemTotal:/ {printf "%d\n", int($2/1024)}' /proc/meminfo && nproc`)
+	if err != nil {
+		return nil, fmt.Errorf("inspect host RAM/CPU specs: %w", err)
+	}
+	var vals []int
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if n, convErr := strconv.Atoi(line); convErr == nil {
+			vals = append(vals, n)
+		}
+	}
+	if len(vals) < 2 || vals[0] <= 0 || vals[1] <= 0 {
+		return nil, fmt.Errorf("unexpected host spec output %q (expected RAM_MB and CPU_CORES)", strings.TrimSpace(out))
+	}
+	return &HostSpecs{RAMMB: vals[0], CPUCores: vals[1]}, nil
+}
+
+// ValidateMixedMasterSpecs verifies that a VPS has enough RAM and CPU to safely co-locate
+// a Nomad Master and Worker, unless force is set.
+func ValidateMixedMasterSpecs(specs *HostSpecs, force bool) error {
+	if specs == nil {
+		return fmt.Errorf("host specs are unavailable")
+	}
+	if specs.RAMMB >= MinMixedMasterRAMMB && specs.CPUCores >= MinMixedMasterCPUCores {
+		return nil
+	}
+	if force {
+		return nil
+	}
+	return fmt.Errorf(
+		"insufficient Master VPS specs for mixed Master+Worker mode: detected %d MB RAM, %d CPU core(s) "+
+			"(minimum recommended: %d MB (~2 GB) RAM, %d+ CPU core).\n"+
+			"  Running workloads on a 1 GB Master risks OOM-killing Raft/ACL or Docker containers.\n"+
+			"  Recommended: add a dedicated worker via `un worker add <vm>`, or pass `--force` to override anyway.",
+		specs.RAMMB, specs.CPUCores, MinMixedMasterRAMMB, MinMixedMasterCPUCores,
+	)
+}
+
+func resolveMasterToggleParams(opts MasterWorkerOptions) (MasterOptions, string, error) {
+	if opts.MasterContext == nil {
+		return MasterOptions{}, "", fmt.Errorf("active Master context is required (pass -c <context> or run `un master init` first)")
+	}
+	if opts.MasterContext.SSH == nil || strings.TrimSpace(opts.MasterContext.SSH.Host) == "" {
+		return MasterOptions{}, "", fmt.Errorf("context %q has no Master SSH target configured", opts.MasterContext.Name)
+	}
+
+	nodeName := strings.TrimSpace(opts.NodeName)
+	if nodeName == "" {
+		nodeName = strings.TrimSpace(opts.MasterContext.MasterNode)
+	}
+	if nodeName == "" {
+		if store, err := config.LoadVMStore(); err == nil {
+			for _, vm := range store.VMs {
+				if vm != nil && vm.Context == opts.MasterContext.Name && vm.Role == "master" {
+					nodeName = vm.Name
+					break
+				}
+			}
+		}
+	}
+	if nodeName == "" {
+		nodeName = "master-01"
+	}
+
+	dc := strings.TrimSpace(opts.MasterContext.Datacenter)
+	if dc == "" {
+		dc = opts.MasterContext.Name
+	}
+	if dc == "" {
+		dc = "lab"
+	}
+
+	mesh := "none"
+	advertiseIP := opts.MasterContext.SSH.Host
+	if strings.TrimSpace(opts.MasterContext.MeshIP) != "" {
+		mesh = "tailscale"
+		advertiseIP = strings.TrimSpace(opts.MasterContext.MeshIP)
+	}
+
+	mOpts := MasterOptions{
+		ContextName: opts.MasterContext.Name,
+		NodeName:    nodeName,
+		Datacenter:  dc,
+		Target:      *opts.MasterContext.SSH,
+		Mesh:        mesh,
+		AdvertiseIP: advertiseIP,
+		Env:         opts.Env,
+		Region:      opts.Region,
+		ForceSpecs:  opts.ForceSpecs,
+		DryRun:      opts.DryRun,
+	}
+	return mOpts, advertiseIP, nil
+}
+
+// EnableMasterWorker converts an existing server-only Master into a mixed Master+Worker node
+// after verifying VPS RAM/CPU specs (unless ForceSpecs is set).
+func EnableMasterWorker(ctx context.Context, runner sshx.Runner, opts MasterWorkerOptions) (*MasterResult, error) {
+	mOpts, advertiseIP, err := resolveMasterToggleParams(opts)
+	if err != nil {
+		return nil, err
+	}
+	mOpts.WithWorker = true
+
+	hcl := RenderMasterConfig(mOpts, advertiseIP, false)
+	if opts.DryRun {
+		return &MasterResult{
+			ContextName: mOpts.ContextName,
+			ClusterDir:  opts.MasterContext.ClusterDir,
+			AdvertiseIP: advertiseIP,
+			MeshIP:      opts.MasterContext.MeshIP,
+			HCL:         hcl,
+		}, nil
+	}
+
+	specs, specErr := InspectHostSpecs(ctx, runner)
+	if specErr != nil {
+		return nil, specErr
+	}
+	if err := ValidateMixedMasterSpecs(specs, opts.ForceSpecs); err != nil {
+		return nil, err
+	}
+
+	const totalSteps = 4
+	reportStep(opts.OnStep, 1, totalSteps, "Installing Docker Engine for Master+Worker mode")
+	if _, err := runner.Run(ctx, DockerInstallScript(false)); err != nil {
+		return nil, fmt.Errorf("install docker on master: %w", err)
+	}
+
+	reportStep(opts.OnStep, 2, totalSteps, "Updating Master mTLS certificate with client SAN")
+	pkiDir := filepath.Join(opts.MasterContext.ClusterDir, "pki")
+	caCert, caKey, err := ensureCA(pkiDir, false)
+	if err != nil {
+		return nil, fmt.Errorf("load cluster CA: %w", err)
+	}
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	for _, candidate := range []string{advertiseIP, opts.MasterContext.MeshIP, mOpts.Target.Host} {
+		if parsed := net.ParseIP(candidate); parsed != nil {
+			ips = append(ips, parsed)
+		}
+	}
+	srvCert, srvKey, err := pki.IssueLeaf(caCert, caKey, pki.LeafSpec{
+		CommonName:  "server.global.nomad",
+		DNSNames:    []string{"server.global.nomad", "client.global.nomad", "localhost", mOpts.NodeName},
+		IPAddresses: ips,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := pki.SavePair(pkiDir, "server", srvCert, srvKey); err != nil {
+		return nil, err
+	}
+	if err := runner.Upload(ctx, filepath.Join(remoteTLSDir, "server.pem"), "0644", srvCert); err != nil {
+		return nil, err
+	}
+	if err := runner.Upload(ctx, filepath.Join(remoteTLSDir, "server-key.pem"), "0600", srvKey); err != nil {
+		return nil, err
+	}
+
+	reportStep(opts.OnStep, 3, totalSteps, "Uploading mixed Master+Worker nomad.hcl")
+	if err := runner.Upload(ctx, remoteNomadHCL, "0644", []byte(hcl)); err != nil {
+		return nil, err
+	}
+
+	reportStep(opts.OnStep, 4, totalSteps, "Restarting Nomad & opening client ports")
+	fwRule := "true"
+	if mOpts.Mesh == "tailscale" {
+		fwRule = "if command -v ufw >/dev/null 2>&1; then ufw allow in on tailscale0 to any port 4646:4648 proto tcp || true; fi"
+	}
+	restartCmd := fmt.Sprintf(`set -euo pipefail
+%s
+systemctl restart nomad
+systemctl is-active --quiet nomad
+`, fwRule)
+	if _, err := runner.Run(ctx, restartCmd); err != nil {
+		return nil, fmt.Errorf("restart nomad on master: %w", err)
+	}
+
+	if store, loadErr := config.LoadVMStore(); loadErr == nil {
+		if vm, ok := store.VMs[mOpts.NodeName]; ok && vm != nil {
+			vm.Env = opts.Env
+			vm.Region = opts.Region
+			_ = config.SaveVMStore(store)
+		}
+	}
+
+	return &MasterResult{
+		ContextName: mOpts.ContextName,
+		ClusterDir:  opts.MasterContext.ClusterDir,
+		AdvertiseIP: advertiseIP,
+		MeshIP:      opts.MasterContext.MeshIP,
+		HCL:         hcl,
+	}, nil
+}
+
+// DisableMasterWorker drains colocated workloads on the Master node and switches `/etc/nomad.d/nomad.hcl`
+// back to dedicated server-only mode, leaving the Nomad server cluster running.
+func DisableMasterWorker(ctx context.Context, runner sshx.Runner, client *api.Client, opts MasterWorkerOptions) (*MasterResult, error) {
+	mOpts, advertiseIP, err := resolveMasterToggleParams(opts)
+	if err != nil {
+		return nil, err
+	}
+	mOpts.WithWorker = false
+
+	hcl := RenderMasterConfig(mOpts, advertiseIP, false)
+	if opts.DryRun {
+		return &MasterResult{
+			ContextName: mOpts.ContextName,
+			ClusterDir:  opts.MasterContext.ClusterDir,
+			AdvertiseIP: advertiseIP,
+			MeshIP:      opts.MasterContext.MeshIP,
+			HCL:         hcl,
+		}, nil
+	}
+
+	const totalSteps = 4
+	var clientNode *api.NodeListStub
+	if client != nil {
+		if n, lookupErr := LookupNode(client, mOpts.NodeName); lookupErr == nil {
+			clientNode = n
+		}
+	}
+
+	reportStep(opts.OnStep, 1, totalSteps, fmt.Sprintf("Draining client workloads on %s", mOpts.NodeName))
+	if client != nil && clientNode != nil {
+		if err := DrainNode(ctx, client, clientNode.ID, 2*time.Minute, false); err != nil {
+			return nil, fmt.Errorf("drain master client %s: %w", mOpts.NodeName, err)
+		}
+	}
+
+	reportStep(opts.OnStep, 2, totalSteps, "Uploading server-only nomad.hcl")
+	if err := runner.Upload(ctx, remoteNomadHCL, "0644", []byte(hcl)); err != nil {
+		return nil, err
+	}
+
+	reportStep(opts.OnStep, 3, totalSteps, "Restarting Nomad in server-only mode")
+	if _, err := runner.Run(ctx, "set -euo pipefail\nsystemctl restart nomad\nsystemctl is-active --quiet nomad\n"); err != nil {
+		return nil, fmt.Errorf("restart nomad on master: %w", err)
+	}
+
+	reportStep(opts.OnStep, 4, totalSteps, "Purging client node record from Master")
+	if client != nil && clientNode != nil {
+		if _, _, err := client.Nodes().Purge(clientNode.ID, nil); err != nil {
+			_ = client.System().GarbageCollect()
+		}
+	}
+
+	if store, loadErr := config.LoadVMStore(); loadErr == nil {
+		if vm, ok := store.VMs[mOpts.NodeName]; ok && vm != nil {
+			vm.Env = ""
+			vm.Region = ""
+			_ = config.SaveVMStore(store)
+		}
+	}
+
+	return &MasterResult{
+		ContextName: mOpts.ContextName,
+		ClusterDir:  opts.MasterContext.ClusterDir,
+		AdvertiseIP: advertiseIP,
+		MeshIP:      opts.MasterContext.MeshIP,
+		HCL:         hcl,
+	}, nil
 }

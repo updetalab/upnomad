@@ -326,6 +326,9 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if isMixedMasterNode(spec, targetName) {
+				return fmt.Errorf("%q is a Nomad Master node; use `un master disable-worker` to remove worker scheduling instead of `un worker rm`", targetName)
+			}
 			if !yes {
 				ok, err := confirmPrompt(cmd, fmt.Sprintf("Remove worker node %q from cluster and uninstall Nomad on the VPS?", targetName))
 				if err != nil {
@@ -357,6 +360,9 @@ func newWorkerRmCmd(rootOpts *rootOptions) *cobra.Command {
 			if node != nil {
 				nodeName = node.Name
 				nodeAddr = node.Address
+				if isMixedMasterNode(spec, nodeName) {
+					return fmt.Errorf("%q is a Nomad Master node; use `un master disable-worker` to remove worker scheduling instead of `un worker rm`", nodeName)
+				}
 				if full, _, infoErr := client.Nodes().Info(node.ID, nil); infoErr == nil && full != nil && len(full.HostVolumes) > 0 && !force {
 					return fmt.Errorf("node %s has stateful host_volumes configured; pass `--force` if you really intend to remove it", nodeName)
 				}
@@ -672,4 +678,30 @@ func shortID(id string) string {
 		return id[:8]
 	}
 	return id
+}
+
+func isMixedMasterNode(spec *config.ContextSpec, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	if spec != nil && spec.MasterNode != "" && strings.EqualFold(spec.MasterNode, name) {
+		return true
+	}
+	store, err := config.LoadVMStore()
+	if err != nil {
+		return false
+	}
+	for _, vm := range store.VMs {
+		if vm == nil || vm.Role != "master" {
+			continue
+		}
+		if spec != nil && spec.Name != "" && vm.Context != "" && vm.Context != spec.Name {
+			continue
+		}
+		if strings.EqualFold(vm.Name, name) {
+			return true
+		}
+	}
+	return false
 }

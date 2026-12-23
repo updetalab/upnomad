@@ -47,6 +47,7 @@ type ContextSpec struct {
 	TokenFile   string     `yaml:"token_file,omitempty" json:"token_file,omitempty"`
 	TokenEnv    string     `yaml:"token_env,omitempty" json:"token_env,omitempty"`
 	ClusterDir   string     `yaml:"cluster_dir,omitempty" json:"cluster_dir,omitempty"`
+	MasterNode   string     `yaml:"master_node,omitempty" json:"master_node,omitempty"`
 	MeshIP       string     `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
 	DBHost       string     `yaml:"db_host,omitempty" json:"db_host,omitempty"`
 	TailscaleKey string     `yaml:"tailscale_key,omitempty" json:"-"`

@@ -7,7 +7,7 @@ Goal: prove end-to-end bootstrap on worst-case hardware (**2x 1 GB RAM / 1 Core 
 
 - [x] Reference configurations for 1 GB NAT Master and Worker ([examples/nat-1gb/](examples/nat-1gb)).
 - [x] Built-in `crypto/x509` mTLS PKI generator (`ca.pem`, `server.pem`, and per-worker `client.pem`).
-- [x] `un master init` (custom SSH `user@host:port`, 1 GB swap, optional `--mesh tailscale`, Nomad server-only + ACL bootstrap, auto-saved context).
+- [x] `un master init` (custom SSH `user@host:port`, 1 GB swap, optional `--mesh tailscale`, Nomad server-only + ACL bootstrap, auto-saved context, plus optional colocated worker via `--with-worker`, `un master enable-worker`, `un master disable-worker` with automatic >= 1800 MB RAM / CPU spec checks).
 - [x] `un worker add` (1 GB swap, Docker Engine, optional `--mesh tailscale`, Nomad client join outbound to Master `:4647`).
 - [x] `un context` (`create`, `use`, `current`, `ls`, `unset`, `rm`), `un status`, `un master ls`, `un worker ls`, combined `un machine ls` (Masters + Workers), and `un ls` over automatic SSH tunnel.
 - [x] VM alias registry (`un vm register`, `ls`, `rm`, `ssh` in `~/.config/un/vms.yaml`), SSH key & Tailscale key inheritance from active context, `~/.ssh/config` port passthrough, auto-`.pub` injection (`--copy-id`), and fast core Docker Engine install.

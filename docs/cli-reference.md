@@ -53,6 +53,9 @@ un context rm <name>               # delete a saved context
 ```bash
 # Master (Nomad server) commands
 un master init <user@host[:port]|vm_alias> [-i key] [--name master-01] [--datacenter lab] [--mesh tailscale|none] [--dry-run]
+un master init <target> --with-worker [--env staging] [--region default] [--force]   # colocate Worker on Master (needs >= 1800 MB RAM unless --force)
+un master enable-worker [--env staging] [--region default] [--force] [--dry-run]
+un master disable-worker [-y] [--dry-run]
 un master ls [--json]
 
 # Worker (Nomad client) commands

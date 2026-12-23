@@ -2,6 +2,9 @@ package provisioner
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +13,7 @@ import (
 
 type fakeSSHRunner struct {
 	tailscaleIP string
+	specsOut    string
 	scripts     []string
 	uploads     map[string]string
 }
@@ -20,6 +24,12 @@ func (f *fakeSSHRunner) Run(_ context.Context, script string) (string, error) {
 
 func (f *fakeSSHRunner) RunCmd(_ context.Context, _ string, stdin string) (string, error) {
 	f.scripts = append(f.scripts, stdin)
+	if strings.Contains(stdin, "MemTotal:") && strings.Contains(stdin, "nproc") {
+		if f.specsOut != "" {
+			return f.specsOut, nil
+		}
+		return "2048\n2\n", nil
+	}
 	if strings.Contains(stdin, "tailscale ip -4") && !strings.Contains(stdin, "tailscale up") {
 		// Simulate Tailscale already active only when tailscaleIP == "100.64.0.12"
 		if f.tailscaleIP == "100.64.0.12" {
@@ -117,5 +127,105 @@ func TestProvisionMasterAndWorkerNATFlow(t *testing.T) {
 	joined := strings.Join(reuseRunner.scripts, "\n")
 	if !strings.Contains(joined, "rm -rf /etc/nomad.d /opt/nomad") || !strings.Contains(joined, "tailscale logout") {
 		t.Fatalf("expected uninstall + tailscale logout scripts, got:\n%s", joined)
+	}
+}
+
+func TestValidateMixedMasterSpecsAndToggle(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("UN_CONFIG_DIR", tmp)
+	t.Setenv("UN_CONTEXT", "")
+
+	// 1. 1 GB VPS (~956 MB in /proc/meminfo) should be rejected unless ForceSpecs is true.
+	lowRunner := &fakeSSHRunner{
+		tailscaleIP: "100.64.0.20",
+		specsOut:    "956\n1\n",
+	}
+	_, err := ProvisionMaster(context.Background(), lowRunner, MasterOptions{
+		ContextName:      "low-lab",
+		NodeName:         "master-low",
+		Datacenter:       "lab",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.10", Port: 20187},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+		WithWorker:       true,
+		Env:              "staging",
+		Region:           "nat-lab",
+	})
+	if err == nil || !strings.Contains(err.Error(), "insufficient Master VPS specs") {
+		t.Fatalf("expected insufficient specs error on 956MB master, got %v", err)
+	}
+	if len(lowRunner.scripts) != 1 {
+		t.Fatalf("expected fast fail after spec inspection only, ran %d scripts", len(lowRunner.scripts))
+	}
+
+	// 2. Forcing mixed mode on 1 GB should succeed and issue a cert containing client.global.nomad SAN.
+	if _, err := ProvisionMaster(context.Background(), lowRunner, MasterOptions{
+		ContextName:      "forced-lab",
+		NodeName:         "master-forced",
+		Datacenter:       "lab",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.10", Port: 20187},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+		WithWorker:       true,
+		Env:              "prod",
+		Region:           "id-jkt",
+		ForceSpecs:       true,
+	}); err != nil {
+		t.Fatalf("ProvisionMaster --with-worker --force: %v", err)
+	}
+	mixedHCL := lowRunner.uploads["/etc/nomad.d/nomad.hcl"]
+	for _, want := range []string{`enabled = true`, `memory = 384`, `plugin "docker"`, `env    = "prod"`, `region = "id-jkt"`, `bind_addr = "0.0.0.0"`} {
+		if !strings.Contains(mixedHCL, want) {
+			t.Fatalf("mixed HCL missing %q:\n%s", want, mixedHCL)
+		}
+	}
+	block, _ := pem.Decode([]byte(lowRunner.uploads["/etc/nomad.d/tls/server.pem"]))
+	if block == nil {
+		t.Fatalf("failed to decode server.pem")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse server.pem: %v", err)
+	}
+	if !slices.Contains(cert.DNSNames, "client.global.nomad") || !slices.Contains(cert.DNSNames, "server.global.nomad") {
+		t.Fatalf("expected both server.global.nomad and client.global.nomad SANs, got %v", cert.DNSNames)
+	}
+
+	// 3. Dedicated 2 GB Master -> EnableMasterWorker -> DisableMasterWorker roundtrip.
+	okRunner := &fakeSSHRunner{
+		tailscaleIP: "100.64.0.30",
+		specsOut:    "1950\n2\n",
+	}
+	if _, err := ProvisionMaster(context.Background(), okRunner, MasterOptions{
+		ContextName:      "two-gb",
+		NodeName:         "master-2g",
+		Datacenter:       "lab",
+		Target:           config.SSHTarget{User: "ubuntu", Host: "103.1.2.11", Port: 22},
+		Mesh:             "tailscale",
+		TailscaleAuthKey: "tskey-auth-mock",
+	}); err != nil {
+		t.Fatalf("ProvisionMaster 2GB: %v", err)
+	}
+	active, _, err := config.ResolveActiveContext("")
+	if err != nil || active.MasterNode != "master-2g" {
+		t.Fatalf("expected active context MasterNode master-2g, got %+v (%v)", active, err)
+	}
+	if _, err := EnableMasterWorker(context.Background(), okRunner, MasterWorkerOptions{
+		MasterContext: active,
+		Env:           "staging",
+		Region:        "sg-01",
+	}); err != nil {
+		t.Fatalf("EnableMasterWorker: %v", err)
+	}
+	if !strings.Contains(okRunner.uploads["/etc/nomad.d/nomad.hcl"], `region = "sg-01"`) {
+		t.Fatalf("expected mixed HCL after EnableMasterWorker, got:\n%s", okRunner.uploads["/etc/nomad.d/nomad.hcl"])
+	}
+	if _, err := DisableMasterWorker(context.Background(), okRunner, nil, MasterWorkerOptions{
+		MasterContext: active,
+	}); err != nil {
+		t.Fatalf("DisableMasterWorker: %v", err)
+	}
+	if !strings.Contains(okRunner.uploads["/etc/nomad.d/nomad.hcl"], "enabled = false") {
+		t.Fatalf("expected server-only HCL after DisableMasterWorker, got:\n%s", okRunner.uploads["/etc/nomad.d/nomad.hcl"])
 	}
 }
