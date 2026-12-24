@@ -149,3 +149,12 @@ un tunnel up nomad [context] [--port 14646]           # background tunnel to Nom
 un tunnel ls [--json]                                 # list tunnels and live PID/port health (`alive` | `stale`)
 un tunnel rm <name> | --all | --stale                 # stop background tunnel and remove from tunnels.yaml
 ```
+
+---
+
+## `un mcp` — Model Context Protocol Stdio Server (`kilo-cli` / AI Agents)
+
+```bash
+un mcp                     # start MCP stdio server (cluster, workloads, db create/sync to BWS, deploy)
+un mcp --read-only         # expose read-only inspection and deploy_plan tools only (or set UN_MCP_READ_ONLY=1)
+```

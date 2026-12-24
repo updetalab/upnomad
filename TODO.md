@@ -91,6 +91,7 @@ Goal: close security, statefulness, HA, concurrency, and CI verification gaps fo
 - [x] **Deployment Health Watcher (`--wait`)**: `un deploy` polls Nomad evaluation & rolling deployment until `successful` (or fails fast on placement errors / `auto_revert`).
 - [x] **Multi-Master HA Quorum**: `--servers <N>` (`bootstrap_expect`) on `un master init` + `un master join <target>` (`server_join.retry_join` & signed peer mTLS certs).
 - [x] **PostgreSQL TLS Hardening**: `un db init-node --tls` provisions TLS certs for Postgres (`ssl=on`), stores `tls: true` in `db_hosts.yaml`, and issues `sslmode=require` DSNs.
+- [x] **Native MCP Stdio Server (`un mcp`)**: exposes read-only, DB+BWS (`db_create`, `db_dsn_sync_bws` with secret redaction), and deploy/lifecycle tools directly over stdio for `kilo-cli` & AI agents (`--read-only` supported).
 
 ---
 

@@ -58,6 +58,7 @@ func NewRootCmd() *cobra.Command {
 		newDoctorCmd(opts),
 		newBackupCmd(opts),
 		newRestoreCmd(opts),
+		newMCPCmd(opts),
 	)
 	enforceSubcommandErrors(cmd)
 	return cmd

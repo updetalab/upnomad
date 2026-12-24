@@ -49,6 +49,7 @@ All YAML/state files in `~/.config/un/` carry `DO NOT EDIT manually` headers and
 | `un db` | Dedicated PostgreSQL 17/18 (`--tls`) + PgBouncer + `rclone`/S3 backup hosts | `~/.config/un/db_hosts.yaml` + remote `/opt/upnomad/postgres/` |
 | `un tunnel` | Persistent background SSH port forwards (`:6432`, `:5432`, `:4646`) | `~/.config/un/tunnels.yaml` + `.pid` |
 | `un backup` / `restore` | Nomad Raft snapshot + AES-256-GCM PKI/config + optional SSH volume tarballs | `.tar.gz` / `.tar.gz.enc` + optional `rclone` |
+| `un mcp` | Native Model Context Protocol (`mark3labs/mcp-go`) stdio server for `kilo-cli` & AI agents (`--read-only`) | In-process `internal/*` + BWS secret redaction |
 
 ---
 
@@ -125,6 +126,7 @@ internal/
   config/                       # Atomic flock YAML stores (`contexts`, `vms`, `db_hosts`)
   db/                           # Postgres 17/18 + PgBouncer Compose templates, SQL/BWS/rclone ops
   deploy/                       # `un.yaml` parser, dotenv/BWS resolver, HCL2 compiler, scaffold
+  mcpserver/                    # Native MCP stdio tool server (`un mcp`, read-only mode, BWS DSN sync)
   nomad/                        # Filtered queries, Logs/Exec, Plan/Deploy/Wait, doctor, Caddy sync
   pki/                          # Pure-Go ECDSA P-256 mTLS CA & leaf cert generation/inspection
   provisioner/                  # SSH bootstrap (`master init/join`, `worker add`, preflight, teardown)

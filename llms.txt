@@ -17,3 +17,4 @@
 - [Dedicated Postgres & PgBouncer Provisioner](internal/db/provision.go)
 - [Encrypted Raft/PKI/Volume Backup & Restore](internal/backup/backup.go)
 - [SSH Tunnel & Authenticated Web UI Proxy](internal/tunnel/ui_proxy.go)
+- [Native MCP Stdio Server (`un mcp`)](internal/mcpserver/server.go)

@@ -568,6 +568,7 @@ func TestV03V04V05CommandsHelpAndValidation(t *testing.T) {
 		{[]string{"caddy", "sync", "--help"}, "--caddyfile"},
 		{[]string{"backup", "--help"}, "--include-volumes"},
 		{[]string{"restore", "--help"}, "--skip-raft"},
+		{[]string{"mcp", "--help"}, "--read-only"},
 	} {
 		out, _, err := runCLIForTest(pair.args...)
 		if err != nil || !strings.Contains(out, pair.want) {
