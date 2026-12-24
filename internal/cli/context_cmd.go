@@ -189,6 +189,10 @@ func newContextCreateCmd() *cobra.Command {
 		region      string
 		dbHost       string
 		tailscaleKey string
+		machineHook  string
+		meshMode     string
+		loginServer  string
+		wgIface      string
 		tags         []string
 		description string
 		useNow      bool
@@ -241,6 +245,10 @@ func newContextCreateCmd() *cobra.Command {
 			setIfChanged(cmd, "region", &spec.Region, region)
 			setIfChanged(cmd, "db-host", &spec.DBHost, dbHost)
 			setIfChanged(cmd, "tailscale-key", &spec.TailscaleKey, tailscaleKey)
+			setIfChanged(cmd, "machine-hook", &spec.MachineHook, machineHook)
+			setIfChanged(cmd, "mesh", &spec.MeshMode, meshMode)
+			setIfChanged(cmd, "login-server", &spec.LoginServer, loginServer)
+			setIfChanged(cmd, "wg-iface", &spec.WGInterface, wgIface)
 			setIfChanged(cmd, "description", &spec.Description, description)
 			if cmd.Flags().Changed("tag") {
 				spec.Tags = tags
@@ -278,6 +286,10 @@ func newContextCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&region, "region", "", "Default region constraint")
 	cmd.Flags().StringVar(&dbHost, "db-host", "", "Default PostgreSQL host for `un db`")
 	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Default reusable Tailscale auth key for this context")
+	cmd.Flags().StringVar(&machineHook, "machine-hook", "", "Default post-provision shell script/command executed on new nodes")
+	cmd.Flags().StringVar(&meshMode, "mesh", "", "Default mesh networking mode (`tailscale` | `headscale` | `wireguard` | `none`)")
+	cmd.Flags().StringVar(&loginServer, "login-server", "", "Default Headscale control URL")
+	cmd.Flags().StringVar(&wgIface, "wg-iface", "", "Default WireGuard interface name (e.g. wg0)")
 	cmd.Flags().StringArrayVarP(&tags, "tag", "t", nil, "Default/filter service tag")
 	cmd.Flags().StringVarP(&description, "description", "d", "", "Context description")
 	cmd.Flags().BoolVar(&useNow, "use", false, "Set as active context immediately")

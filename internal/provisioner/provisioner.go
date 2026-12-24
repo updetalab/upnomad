@@ -42,14 +42,18 @@ type MasterOptions struct {
 	NodeName         string
 	Datacenter       string
 	Target           config.SSHTarget
-	Mesh             string // "tailscale" | "none"
+	Mesh             string // "tailscale" | "headscale" | "wireguard" | "none"
 	TailscaleAuthKey string
+	LoginServer      string
+	WGInterface      string
 	AdvertiseIP      string
 	SwapMB           int
 	NomadVersion     string
 	WithWorker       bool
 	Env              string
 	Region           string
+	PostScript       string
+	SkipPreflight    bool
 	ForceSpecs       bool
 	Force            bool
 	DryRun           bool
@@ -63,14 +67,18 @@ type WorkerOptions struct {
 	MasterContext    *config.ContextSpec
 	NodeName         string
 	Target           config.SSHTarget
-	Mesh             string // "tailscale" | "none"
+	Mesh             string // "tailscale" | "headscale" | "wireguard" | "none"
 	TailscaleAuthKey string
+	LoginServer      string
+	WGInterface      string
 	AdvertiseIP      string
 	MasterRPCAddr    string
 	Env              string
 	Region           string
 	SwapMB           int
 	NomadVersion     string
+	PostScript       string
+	SkipPreflight    bool
 	Force            bool
 	DryRun           bool
 	OnStep           func(step, total int, label string)
@@ -91,6 +99,7 @@ type MasterResult struct {
 	AdvertiseIP string
 	MeshIP      string
 	HCL         string
+	Preflight   *PreflightReport
 }
 
 // WorkerResult summarizes a provisioned Nomad Worker.
@@ -100,6 +109,21 @@ type WorkerResult struct {
 	MeshIP      string
 	MasterRPC   string
 	HCL         string
+	Preflight   *PreflightReport
+}
+
+func meshInterfaceName(mesh, wgIface string) string {
+	switch strings.ToLower(strings.TrimSpace(mesh)) {
+	case "tailscale", "headscale":
+		return "tailscale0"
+	case "wireguard":
+		if strings.TrimSpace(wgIface) != "" {
+			return strings.TrimSpace(wgIface)
+		}
+		return "wg0"
+	default:
+		return ""
+	}
 }
 
 // RenderMasterHCL builds `/etc/nomad.d/nomad.hcl` for a dedicated server-only Nomad Master.
@@ -129,9 +153,9 @@ func RenderMasterConfig(opts MasterOptions, advertiseIP string, verifyHTTPSClien
 		}
 		ifaceLine := ""
 		meshNetBlock := ""
-		if opts.Mesh == "tailscale" {
-			ifaceLine = "\n  network_interface = \"tailscale0\""
-			meshNetBlock = "\n  host_network \"mesh\" {\n    interface = \"tailscale0\"\n  }\n"
+		if iface := meshInterfaceName(opts.Mesh, opts.WGInterface); iface != "" {
+			ifaceLine = fmt.Sprintf("\n  network_interface = %q", iface)
+			meshNetBlock = fmt.Sprintf("\n  host_network \"mesh\" {\n    interface = %q\n  }\n", iface)
 		}
 		clientBlock = fmt.Sprintf(`client {
   enabled = true%s
@@ -195,18 +219,17 @@ tls {
 
 // RenderWorkerHCL builds `/etc/nomad.d/nomad.hcl` for a Docker-capable Nomad client.
 func RenderWorkerHCL(opts WorkerOptions, workerIP, masterRPC string) string {
-	useTailscale := opts.Mesh == "tailscale"
 	ifaceBlock := ""
 	hostMeshBlock := ""
 	bindAddr := "0.0.0.0"
-	if useTailscale {
+	if iface := meshInterfaceName(opts.Mesh, opts.WGInterface); iface != "" {
 		bindAddr = workerIP
-		ifaceBlock = "\n  network_interface = \"tailscale0\""
-		hostMeshBlock = `
+		ifaceBlock = fmt.Sprintf("\n  network_interface = %q", iface)
+		hostMeshBlock = fmt.Sprintf(`
   host_network "mesh" {
-    interface = "tailscale0"
+    interface = %q
   }
-`
+`, iface)
 	}
 
 	env := opts.Env
@@ -296,9 +319,12 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 	if opts.DryRun {
 		adv := opts.AdvertiseIP
 		if adv == "" {
-			if opts.Mesh == "tailscale" {
+			switch opts.Mesh {
+			case "tailscale", "headscale":
 				adv = "<tailscale_ipv4>"
-			} else {
+			case "wireguard":
+				adv = "<wireguard_ipv4>"
+			default:
 				adv = opts.Target.Host
 			}
 		}
@@ -313,9 +339,24 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		}, nil
 	}
 
+	var pfReport *PreflightReport
+	if !opts.SkipPreflight {
+		var pfErr error
+		pfReport, pfErr = RunPreflight(ctx, runner, opts.Target.Host, opts.Mesh, opts.WGInterface, !(opts.Force || opts.ForcePKI))
+		if pfErr != nil {
+			return nil, pfErr
+		}
+		if err := pfReport.SummaryErrors(); err != nil {
+			return nil, err
+		}
+	}
+
 	totalSteps := 6
 	if opts.WithWorker {
-		totalSteps = 7
+		totalSteps++
+	}
+	if strings.TrimSpace(opts.PostScript) != "" {
+		totalSteps++
 	}
 	if err := validateNodeNameUnique(opts.ContextName, opts.NodeName, "master", opts.Target, opts.Force || opts.ForcePKI); err != nil {
 		return nil, err
@@ -349,9 +390,14 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 
 	var meshIP string
 	advertiseIP := opts.AdvertiseIP
-	if opts.Mesh == "tailscale" {
-		reportStep(opts.OnStep, stepIdx, totalSteps, "Installing Tailscale and joining mesh")
-		ip, err := resolveTailscaleMeshIP(ctx, runner, opts.NodeName, opts.TailscaleAuthKey, opts.Target)
+	switch opts.Mesh {
+	case "tailscale", "headscale":
+		label := "Installing Tailscale and joining mesh"
+		if opts.Mesh == "headscale" {
+			label = "Installing Tailscale client and joining Headscale"
+		}
+		reportStep(opts.OnStep, stepIdx, totalSteps, label)
+		ip, err := resolveTailscaleMeshIPWithServer(ctx, runner, opts.NodeName, opts.TailscaleAuthKey, opts.LoginServer, opts.Target)
 		if err != nil {
 			return nil, err
 		}
@@ -359,7 +405,18 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		if advertiseIP == "" {
 			advertiseIP = meshIP
 		}
-	} else {
+	case "wireguard":
+		wgIface := meshInterfaceName(opts.Mesh, opts.WGInterface)
+		reportStep(opts.OnStep, stepIdx, totalSteps, "Resolving WireGuard mesh interface "+wgIface)
+		out, err := runner.Run(ctx, WireGuardMeshIPScript(wgIface))
+		if err != nil {
+			return nil, fmt.Errorf("resolve wireguard mesh IP on %s: %w", wgIface, err)
+		}
+		meshIP = strings.TrimSpace(lastNonEmptyLine(out))
+		if advertiseIP == "" {
+			advertiseIP = meshIP
+		}
+	default:
 		reportStep(opts.OnStep, stepIdx, totalSteps, "Resolving advertise IP")
 		if advertiseIP == "" {
 			advertiseIP = opts.Target.Host
@@ -419,11 +476,11 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 	reportStep(opts.OnStep, stepIdx, totalSteps, "Starting Nomad server & firewall")
 	stepIdx++
 	rpcRule := "ufw allow 4647/tcp || true"
-	if opts.Mesh == "tailscale" {
+	if iface := meshInterfaceName(opts.Mesh, opts.WGInterface); iface != "" {
 		if opts.WithWorker {
-			rpcRule = "ufw allow in on tailscale0 to any port 4646:4648 proto tcp || true"
+			rpcRule = fmt.Sprintf("ufw allow in on %s to any port 4646:4648 proto tcp || true", iface)
 		} else {
-			rpcRule = "ufw allow in on tailscale0 to any port 4647 proto tcp || true"
+			rpcRule = fmt.Sprintf("ufw allow in on %s to any port 4647 proto tcp || true", iface)
 		}
 	}
 	if _, err := runner.Run(ctx, SystemdAndFirewallScript(opts.Target.Port, rpcRule)); err != nil {
@@ -461,6 +518,10 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		ClusterDir:   clusterDir,
 		MasterNode:   opts.NodeName,
 		MeshIP:       meshIP,
+		MeshMode:     opts.Mesh,
+		LoginServer:  opts.LoginServer,
+		WGInterface:  opts.WGInterface,
+		MachineHook:  strings.TrimSpace(opts.PostScript),
 		TailscaleKey: savedTSKey,
 	}
 	st.Current = opts.ContextName
@@ -495,6 +556,13 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		return nil, err
 	}
 
+	if strings.TrimSpace(opts.PostScript) != "" {
+		reportStep(opts.OnStep, totalSteps, totalSteps, "Running post-provision machine hook")
+		if err := RunExternalHook(ctx, runner, opts.PostScript); err != nil {
+			return nil, err
+		}
+	}
+
 	return &MasterResult{
 		ContextName: opts.ContextName,
 		ClusterDir:  clusterDir,
@@ -503,6 +571,7 @@ func ProvisionMaster(ctx context.Context, runner sshx.Runner, opts MasterOptions
 		AdvertiseIP: advertiseIP,
 		MeshIP:      meshIP,
 		HCL:         hcl,
+		Preflight:   pfReport,
 	}, nil
 }
 
@@ -521,7 +590,7 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 	masterRPC := strings.TrimSpace(opts.MasterRPCAddr)
 	if masterRPC == "" {
 		switch {
-		case opts.Mesh == "tailscale" && opts.MasterContext.MeshIP != "":
+		case meshInterfaceName(opts.Mesh, opts.WGInterface) != "" && opts.MasterContext.MeshIP != "":
 			masterRPC = opts.MasterContext.MeshIP + ":4647"
 		case opts.MasterContext.SSH != nil && opts.MasterContext.SSH.Host != "":
 			masterRPC = opts.MasterContext.SSH.Host + ":4647"
@@ -533,9 +602,12 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 	if opts.DryRun {
 		workerIP := opts.AdvertiseIP
 		if workerIP == "" {
-			if opts.Mesh == "tailscale" {
+			switch opts.Mesh {
+			case "tailscale", "headscale":
 				workerIP = "<worker_tailscale_ipv4>"
-			} else {
+			case "wireguard":
+				workerIP = "<worker_wireguard_ipv4>"
+			default:
 				workerIP = opts.Target.Host
 			}
 		}
@@ -558,6 +630,18 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 		return nil, err
 	}
 
+	var pfReport *PreflightReport
+	if !opts.SkipPreflight {
+		var pfErr error
+		pfReport, pfErr = RunPreflight(ctx, runner, opts.Target.Host, opts.Mesh, opts.WGInterface, !opts.Force)
+		if pfErr != nil {
+			return nil, pfErr
+		}
+		if err := pfReport.SummaryErrors(); err != nil {
+			return nil, err
+		}
+	}
+
 	pkiDir := filepath.Join(opts.MasterContext.ClusterDir, "pki")
 	caCert, err := os.ReadFile(filepath.Join(pkiDir, "ca.pem"))
 	if err != nil {
@@ -568,7 +652,14 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 		return nil, fmt.Errorf("read CA private key: %w", err)
 	}
 
-	const totalSteps = 6
+	hookSpec := strings.TrimSpace(opts.PostScript)
+	if hookSpec == "" && opts.MasterContext != nil {
+		hookSpec = strings.TrimSpace(opts.MasterContext.MachineHook)
+	}
+	totalSteps := 6
+	if hookSpec != "" {
+		totalSteps = 7
+	}
 	reportStep(opts.OnStep, 1, totalSteps, "Preparing base system & swap")
 	if _, err := runner.Run(ctx, BaseSystemScript(opts.SwapMB)); err != nil {
 		return nil, fmt.Errorf("prepare worker system: %w", err)
@@ -581,9 +672,10 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 
 	var meshIP string
 	workerIP := opts.AdvertiseIP
-	if opts.Mesh == "tailscale" {
+	switch opts.Mesh {
+	case "tailscale", "headscale":
 		reportStep(opts.OnStep, 3, totalSteps, "Installing Tailscale and joining mesh")
-		ip, err := resolveTailscaleMeshIP(ctx, runner, opts.NodeName, opts.TailscaleAuthKey, opts.Target)
+		ip, err := resolveTailscaleMeshIPWithServer(ctx, runner, opts.NodeName, opts.TailscaleAuthKey, opts.LoginServer, opts.Target)
 		if err != nil {
 			return nil, err
 		}
@@ -591,7 +683,18 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 		if workerIP == "" {
 			workerIP = meshIP
 		}
-	} else {
+	case "wireguard":
+		wgIface := meshInterfaceName(opts.Mesh, opts.WGInterface)
+		reportStep(opts.OnStep, 3, totalSteps, "Resolving WireGuard mesh interface "+wgIface)
+		out, err := runner.Run(ctx, WireGuardMeshIPScript(wgIface))
+		if err != nil {
+			return nil, fmt.Errorf("resolve wireguard mesh IP on %s: %w", wgIface, err)
+		}
+		meshIP = strings.TrimSpace(lastNonEmptyLine(out))
+		if workerIP == "" {
+			workerIP = meshIP
+		}
+	default:
 		reportStep(opts.OnStep, 3, totalSteps, "Resolving worker IP")
 		if workerIP == "" {
 			workerIP = opts.Target.Host
@@ -639,8 +742,8 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 
 	reportStep(opts.OnStep, 6, totalSteps, "Starting Nomad worker & firewall")
 	rpcRule := "true"
-	if opts.Mesh == "tailscale" {
-		rpcRule = "ufw allow in on tailscale0 to any port 4646:4648 proto tcp || true"
+	if iface := meshInterfaceName(opts.Mesh, opts.WGInterface); iface != "" {
+		rpcRule = fmt.Sprintf("ufw allow in on %s to any port 4646:4648 proto tcp || true", iface)
 	}
 	if _, err := runner.Run(ctx, SystemdAndFirewallScript(opts.Target.Port, rpcRule)); err != nil {
 		return nil, fmt.Errorf("start nomad worker: %w", err)
@@ -671,16 +774,28 @@ func ProvisionWorker(ctx context.Context, runner sshx.Runner, opts WorkerOptions
 		return nil, err
 	}
 
+	if hookSpec != "" {
+		reportStep(opts.OnStep, 7, totalSteps, "Running post-provision machine hook")
+		if err := RunExternalHook(ctx, runner, hookSpec); err != nil {
+			return nil, err
+		}
+	}
+
 	return &WorkerResult{
 		NodeName:    opts.NodeName,
 		AdvertiseIP: workerIP,
 		MeshIP:      meshIP,
 		MasterRPC:   masterRPC,
 		HCL:         hcl,
+		Preflight:   pfReport,
 	}, nil
 }
 
 func resolveTailscaleMeshIP(ctx context.Context, runner sshx.Runner, nodeName, authKey string, target config.SSHTarget) (string, error) {
+	return resolveTailscaleMeshIPWithServer(ctx, runner, nodeName, authKey, "", target)
+}
+
+func resolveTailscaleMeshIPWithServer(ctx context.Context, runner sshx.Runner, nodeName, authKey, loginServer string, target config.SSHTarget) (string, error) {
 	existing, _ := runner.Run(ctx, "tailscale ip -4 2>/dev/null | head -n1 || true")
 	existing = strings.TrimSpace(lastNonEmptyLine(existing))
 	if net.ParseIP(existing) != nil && strings.HasPrefix(existing, "100.") {
@@ -689,18 +804,18 @@ func resolveTailscaleMeshIP(ctx context.Context, runner sshx.Runner, nodeName, a
 	if strings.TrimSpace(authKey) == "" {
 		portHint := ""
 		if target.Port > 0 && target.Port != 22 {
-			portHint = fmt.Sprintf("  note: non-standard SSH port %d detected (likely NAT VPS) — Tailscale mesh is recommended.\n", target.Port)
+			portHint = fmt.Sprintf("  note: non-standard SSH port %d detected (likely NAT VPS) — Tailscale/Headscale mesh is recommended.\n", target.Port)
 		}
 		return "", fmt.Errorf(
-			"--mesh tailscale requires a Tailscale auth key (Tailscale is not yet active on %s):\n"+
+			"--mesh tailscale/headscale requires an auth key (Tailscale is not yet active on %s):\n"+
 				"%s"+
-				"  1. Create a reusable pre-authorized key at https://login.tailscale.com/admin/settings/keys\n"+
+				"  1. Create a reusable pre-authorized key at https://login.tailscale.com/admin/settings/keys (or your Headscale server)\n"+
 				"  2. Pass `--tailscale-key tskey-auth-...` or `export TS_AUTHKEY=tskey-auth-...` (saved in context for workers)\n"+
-				"  (Or pass `--mesh none` if nodes can reach each other directly without Tailscale)",
+				"  (Or pass `--mesh none` / `--mesh wireguard`)",
 			target.Host, portHint,
 		)
 	}
-	out, err := runner.Run(ctx, TailscaleSetupScript(nodeName, authKey))
+	out, err := runner.Run(ctx, TailscaleSetupWithServerScript(nodeName, authKey, loginServer))
 	if err != nil {
 		return "", fmt.Errorf("setup tailscale: %w", err)
 	}

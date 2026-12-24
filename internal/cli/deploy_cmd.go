@@ -568,7 +568,92 @@ echo "CFG=$CFG"
 	snippetCmd.Flags().StringVar(&domainFlag, "domain", "", "Static domain for offline snippet generation")
 	snippetCmd.Flags().StringVar(&upstreamFlag, "upstream", "", "Static upstream host:port for offline snippet generation")
 
-	cmd.AddCommand(statusCmd, snippetCmd)
+	var (
+		syncVMFlag    string
+		caddyfilePath string
+		syncDryRun    bool
+		syncYes       bool
+	)
+	syncCmd := &cobra.Command{
+		Use:   "sync",
+		Short: "Generate ingress routes from Nomad `host=` service tags and reload Caddy over SSH",
+		Example: `  un caddy sync --vm ingress-01 --dry-run
+  un caddy sync --vm ingress-01 -y`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			spec, _, sess, client, err := openNomadSession(cmd, rootOpts)
+			if err != nil {
+				return err
+			}
+			defer sess.Close()
+
+			routes, err := nomad.DiscoverIngressRoutes(client, "")
+			if err != nil {
+				return err
+			}
+			snippet := nomad.RenderCaddyfileSnippet(routes)
+
+			vmTarget := strings.TrimSpace(syncVMFlag)
+			if vmTarget == "" {
+				if st, loadErr := config.LoadVMStore(); loadErr == nil {
+					for _, name := range []string{"caddy", "ingress"} {
+						if v := st.VMs[name]; v != nil {
+							vmTarget = name
+							break
+						}
+					}
+				}
+			}
+			if vmTarget == "" && !syncDryRun {
+				return fmt.Errorf("specify ingress VM via `--vm <alias|user@host[:port]>` (or use `--dry-run` to preview routes)")
+			}
+
+			existing := ""
+			var target config.SSHTarget
+			if vmTarget != "" {
+				target, _, err = config.ResolveSSHTarget(vmTarget, 0, "", spec)
+				if err != nil {
+					return err
+				}
+				if outCfg, rErr := (&sshx.CLI{Target: target}).Run(cmd.Context(), fmt.Sprintf("sudo cat %q 2>/dev/null || true", caddyfilePath)); rErr == nil {
+					existing = outCfg
+				}
+			}
+
+			merged := nomad.MergeCaddyfileBlock(existing, snippet)
+			out := mustOut(cmd)
+			if syncDryRun {
+				_, _ = fmt.Fprintf(out, "# Dry-run Caddyfile merge (%d route(s), target=%s:%s)\n\n%s", len(routes), valueOrDash(vmTarget), caddyfilePath, merged)
+				return nil
+			}
+
+			if !syncYes {
+				ok, pErr := confirmPrompt(cmd, fmt.Sprintf("Sync %d Nomad ingress route(s) to %s:%s and reload Caddy? [y/N] ", len(routes), vmTarget, caddyfilePath))
+				if pErr != nil {
+					return pErr
+				}
+				if !ok {
+					_, _ = fmt.Fprintln(out, "Cancelled.")
+					return nil
+				}
+			}
+
+			cli := &sshx.CLI{Target: target}
+			tmpRemote := caddyfilePath + ".upnomad.tmp"
+			uploadScript := fmt.Sprintf("set -euo pipefail\nsudo mkdir -p %q\ncat <<'__UPNOMAD_CADDY__' | sudo tee %q >/dev/null\n%s__UPNOMAD_CADDY__\nsudo caddy validate --config %q\nsudo mv %q %q\nsudo systemctl reload caddy || sudo systemctl restart caddy\n",
+				filepath.Dir(caddyfilePath), tmpRemote, merged, tmpRemote, tmpRemote, caddyfilePath)
+			if _, err := cli.Run(cmd.Context(), uploadScript); err != nil {
+				return fmt.Errorf("apply Caddyfile on %s: %w", vmTarget, err)
+			}
+			_, _ = fmt.Fprintf(out, "Synced %d route(s) to %s:%s and reloaded Caddy cleanly.\n", len(routes), vmTarget, caddyfilePath)
+			return nil
+		},
+	}
+	syncCmd.Flags().StringVar(&syncVMFlag, "vm", "", "Target ingress VM alias or SSH destination running Caddy")
+	syncCmd.Flags().StringVar(&caddyfilePath, "caddyfile", "/etc/caddy/Caddyfile", "Remote Caddyfile path")
+	syncCmd.Flags().BoolVar(&syncDryRun, "dry-run", false, "Preview merged Caddyfile without touching the ingress VPS")
+	syncCmd.Flags().BoolVarP(&syncYes, "yes", "y", false, "Skip confirmation prompt")
+
+	cmd.AddCommand(statusCmd, snippetCmd, syncCmd)
 	return cmd
 }
 

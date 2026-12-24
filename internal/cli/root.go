@@ -55,6 +55,9 @@ func NewRootCmd() *cobra.Command {
 		newRollbackCmd(opts),
 		newStopCmd(opts),
 		newCaddyCmd(opts),
+		newDoctorCmd(opts),
+		newBackupCmd(opts),
+		newRestoreCmd(opts),
 	)
 	enforceSubcommandErrors(cmd)
 	return cmd

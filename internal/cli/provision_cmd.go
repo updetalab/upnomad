@@ -22,6 +22,7 @@ func newMasterCmd(rootOpts *rootOptions) *cobra.Command {
 		newMasterLsCmd(rootOpts),
 		newMasterEnableWorkerCmd(rootOpts),
 		newMasterDisableWorkerCmd(rootOpts),
+		newMasterPreflightCmd(rootOpts),
 	)
 	return cmd
 }
@@ -35,12 +36,16 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 		contextName     string
 		mesh            string
 		tailscaleKey    string
+		loginServer     string
+		wgIface         string
 		noSaveTailscale bool
 		advertiseIP     string
 		swapMB          int
 		nomadVersion    string
 		env             string
 		region          string
+		postScript      string
+		skipPreflight   bool
 		withWorker      bool
 		forceSpecs      bool
 		copyID          bool
@@ -67,8 +72,11 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 			if strings.TrimSpace(tailscaleKey) == "" && activeCtx != nil {
 				tailscaleKey = strings.TrimSpace(activeCtx.TailscaleKey)
 			}
-			if mesh != "tailscale" && mesh != "none" {
-				return fmt.Errorf("invalid --mesh %q (supported: tailscale, none)", mesh)
+			if !cmd.Flags().Changed("mesh") && strings.TrimSpace(loginServer) != "" {
+				mesh = "headscale"
+			}
+			if err := validateMeshMode(mesh); err != nil {
+				return err
 			}
 			ctxName := strings.TrimSpace(contextName)
 			if ctxName == "" {
@@ -110,6 +118,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				Target:           target,
 				Mesh:             mesh,
 				TailscaleAuthKey: tailscaleKey,
+				LoginServer:      loginServer,
+				WGInterface:      wgIface,
 				SaveTailscaleKey: !noSaveTailscale,
 				AdvertiseIP:      advertiseIP,
 				SwapMB:           swapMB,
@@ -117,6 +127,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				WithWorker:       withWorker,
 				Env:              masterEnv,
 				Region:           masterRegion,
+				PostScript:       postScript,
+				SkipPreflight:    skipPreflight,
 				ForceSpecs:       forceSpecs,
 				Force:            forceSpecs,
 				DryRun:           dryRun,
@@ -155,8 +167,10 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&nodeName, "name", "master-01", "Nomad node name")
 	cmd.Flags().StringVar(&datacenter, "datacenter", "lab", "Nomad datacenter name")
 	cmd.Flags().StringVar(&contextName, "context-name", "", "Context name to save (defaults to -c or `lab`)")
-	cmd.Flags().StringVar(&mesh, "mesh", "tailscale", "Mesh networking mode (`tailscale` | `none`)")
-	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Tailscale auth key (or set env TS_AUTHKEY)")
+	cmd.Flags().StringVar(&mesh, "mesh", "tailscale", "Mesh networking mode (`tailscale` | `headscale` | `wireguard` | `none`)")
+	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Tailscale/Headscale auth key (or set env TS_AUTHKEY)")
+	cmd.Flags().StringVar(&loginServer, "login-server", "", "Headscale control plane URL (implies --mesh headscale if --mesh is omitted)")
+	cmd.Flags().StringVar(&wgIface, "wg-iface", "wg0", "WireGuard interface name when --mesh wireguard is used")
 	cmd.Flags().BoolVar(&noSaveTailscale, "no-save-tailscale-key", false, "Do not save Tailscale auth key in context config")
 	cmd.Flags().StringVar(&advertiseIP, "advertise-ip", "", "Explicit advertise IP override")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
@@ -164,6 +178,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&withWorker, "with-worker", false, "Also enable Nomad Worker (client + Docker) on this Master VPS (requires >= 1800 MB RAM)")
 	cmd.Flags().StringVar(&env, "env", "staging", "Node metadata env label when --with-worker is set")
 	cmd.Flags().StringVar(&region, "region", "default", "Node metadata region label when --with-worker is set")
+	cmd.Flags().StringVar(&postScript, "post-script", "", "Optional local shell script path or inline hook executed after provisioning (saved to context)")
+	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Skip pre-provision host readiness diagnostics")
 	cmd.Flags().BoolVar(&forceSpecs, "force", false, "Allow --with-worker on low-spec VPS or re-provision an existing Nomad host")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered nomad.hcl without touching the VPS")
@@ -327,15 +343,19 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 		sshPort      int
 		keyPath      string
 		nodeName     string
-		mesh         string
-		tailscaleKey string
-		advertiseIP  string
-		masterRPC    string
-		env          string
-		region       string
-		swapMB       int
-		nomadVersion string
-		force        bool
+		mesh          string
+		tailscaleKey  string
+		loginServer   string
+		wgIface       string
+		advertiseIP   string
+		masterRPC     string
+		env           string
+		region        string
+		swapMB        int
+		nomadVersion  string
+		postScript    string
+		skipPreflight bool
+		force         bool
 		copyID       bool
 		dryRun       bool
 	)
@@ -372,8 +392,21 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 			if strings.TrimSpace(tailscaleKey) == "" {
 				tailscaleKey = strings.TrimSpace(masterCtx.TailscaleKey)
 			}
-			if mesh != "tailscale" && mesh != "none" {
-				return fmt.Errorf("invalid --mesh %q (supported: tailscale, none)", mesh)
+			if !cmd.Flags().Changed("login-server") && strings.TrimSpace(masterCtx.LoginServer) != "" {
+				loginServer = strings.TrimSpace(masterCtx.LoginServer)
+			}
+			if !cmd.Flags().Changed("wg-iface") && strings.TrimSpace(masterCtx.WGInterface) != "" {
+				wgIface = strings.TrimSpace(masterCtx.WGInterface)
+			}
+			if !cmd.Flags().Changed("mesh") {
+				if strings.TrimSpace(masterCtx.MeshMode) != "" {
+					mesh = strings.TrimSpace(masterCtx.MeshMode)
+				} else if strings.TrimSpace(loginServer) != "" {
+					mesh = "headscale"
+				}
+			}
+			if err := validateMeshMode(mesh); err != nil {
+				return err
 			}
 
 			if !dryRun {
@@ -401,12 +434,16 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 				Target:           target,
 				Mesh:             mesh,
 				TailscaleAuthKey: tailscaleKey,
+				LoginServer:      loginServer,
+				WGInterface:      wgIface,
 				AdvertiseIP:      advertiseIP,
 				MasterRPCAddr:    masterRPC,
 				Env:              env,
 				Region:           region,
 				SwapMB:           swapMB,
 				NomadVersion:     nomadVersion,
+				PostScript:       postScript,
+				SkipPreflight:    skipPreflight,
 				Force:            force,
 				DryRun:           dryRun,
 				OnStep:           onStep,
@@ -433,17 +470,76 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port (overrides port in target, e.g. 22146 for NAT)")
 	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path (defaults to active context / ~/.ssh/id_ed25519)")
 	cmd.Flags().StringVar(&nodeName, "name", "worker-01", "Nomad node name")
-	cmd.Flags().StringVar(&mesh, "mesh", "tailscale", "Mesh networking mode (`tailscale` | `none`)")
-	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Tailscale auth key (or set env TS_AUTHKEY)")
+	cmd.Flags().StringVar(&mesh, "mesh", "tailscale", "Mesh networking mode (`tailscale` | `headscale` | `wireguard` | `none`)")
+	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Tailscale/Headscale auth key (or set env TS_AUTHKEY)")
+	cmd.Flags().StringVar(&loginServer, "login-server", "", "Headscale control plane URL (defaults to active context)")
+	cmd.Flags().StringVar(&wgIface, "wg-iface", "wg0", "WireGuard interface name when --mesh wireguard is used")
 	cmd.Flags().StringVar(&advertiseIP, "advertise-ip", "", "Explicit advertise IP override")
 	cmd.Flags().StringVar(&masterRPC, "master-rpc", "", "Override Master RPC address (default: from active Master context)")
 	cmd.Flags().StringVar(&env, "env", "staging", "Nomad node meta.env (`staging` | `prod` | `shared`)")
 	cmd.Flags().StringVar(&region, "region", "nat-lab", "Nomad node meta.region")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
 	cmd.Flags().StringVar(&nomadVersion, "nomad-version", provisioner.DefaultNomadVersion, "HashiCorp Nomad version to install")
+	cmd.Flags().StringVar(&postScript, "post-script", "", "Optional local shell script path or inline hook executed after joining")
+	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Skip pre-provision host readiness diagnostics")
 	cmd.Flags().BoolVar(&force, "force", false, "Re-provision even if Nomad is already installed/active on this VM")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered nomad.hcl without touching the VPS")
+	return cmd
+}
+
+func validateMeshMode(mesh string) error {
+	switch strings.ToLower(strings.TrimSpace(mesh)) {
+	case "tailscale", "headscale", "wireguard", "none":
+		return nil
+	default:
+		return fmt.Errorf("invalid --mesh %q (supported: tailscale, headscale, wireguard, none)", mesh)
+	}
+}
+
+func newMasterPreflightCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		sshPort  int
+		keyPath  string
+		mesh     string
+		wgIface  string
+		jsonFlag bool
+	)
+	cmd := &cobra.Command{
+		Use:     "preflight <user@host[:port]|vm_alias>",
+		Short:   "Run pre-provision OS, sudo, RAM/disk, port, and mesh diagnostics on a target VPS",
+		Example: `  un master preflight satu`,
+		Args:    requireExactArg("un master preflight ubuntu@203.0.113.10:20187 -i ~/.ssh/id_ed25519"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateMeshMode(mesh); err != nil {
+				return err
+			}
+			activeCtx, _, _ := config.ResolveActiveContext(rootOpts.contextName)
+			target, _, err := config.ResolveSSHTarget(args[0], sshPort, keyPath, activeCtx)
+			if err != nil {
+				return err
+			}
+			report, err := provisioner.RunPreflight(cmd.Context(), &sshx.CLI{Target: target}, target.Destination(), mesh, wgIface, true)
+			if err != nil {
+				return err
+			}
+			out := mustOut(cmd)
+			if jsonFlag {
+				return printJSON(out, report)
+			}
+			rows := make([][]string, 0, len(report.Checks))
+			for _, c := range report.Checks {
+				rows = append(rows, []string{strings.ToUpper(c.Status), c.Name, c.Detail})
+			}
+			printTable(out, []string{"STATUS", "CHECK", "DETAIL"}, rows)
+			return report.SummaryErrors()
+		},
+	}
+	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port override")
+	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path")
+	cmd.Flags().StringVar(&mesh, "mesh", "tailscale", "Mesh mode to verify (`tailscale` | `headscale` | `wireguard` | `none`)")
+	cmd.Flags().StringVar(&wgIface, "wg-iface", "wg0", "WireGuard interface name")
+	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
 }
 

@@ -47,35 +47,65 @@ Goal: describe and deploy services without hand-authoring Nomad HCL.
 
 ---
 
-## `v0.3` — Provisioner Polish & External Hooks *(Onboarding & Setup)*
+## `v0.3` — Provisioner Polish & External Hooks *(Implemented)*
 Goal: generalize provisioning across non-NAT, NAT, and hybrid clusters with optional monitoring/firewall hooks.
 
-- [ ] WireGuard / Headscale `--login-server` support alongside Tailscale.
-- [ ] Optional external hook support (`--post-script` or `machine_hook` in context) for custom monitoring/security agents (e.g., Beszel, Dozzle, custom firewall rules).
-- [ ] Built-in preflight check diagnostics inside `un master init` and `un worker add`.
+- [x] WireGuard / Headscale `--login-server` support alongside Tailscale (`--mesh tailscale|headscale|wireguard|none`, `--login-server`, `--wg-iface`).
+- [x] Optional external hook support (`--post-script` or `machine_hook` in context) for custom monitoring/security agents (e.g., Beszel, Dozzle, custom firewall rules).
+- [x] Built-in preflight check diagnostics (`un master preflight`, automatic preflight inside `un master init` & `un worker add`, `--skip-preflight`).
 
 ---
 
-## `v0.4` — Cluster Health & Ingress Automation
+## `v0.4` — Cluster Health & Ingress Automation *(Implemented)*
 Goal: safe day-to-day auditing and automated ingress routing.
 
 - [x] `un worker drain <node>` and `un worker ready <node>` for safe workload evacuation before server maintenance.
 - [x] `un worker rm <node>` (drain + uninstall Nomad + purge node with explicit safeguards for stateful/storage nodes) & `un cluster destroy`.
-- [ ] `un doctor` — one-command cluster health audit:
-  - mTLS certificate expiration checks (`ca.pem`, server, and client certs).
-  - Server quorum and cross-node mesh reachability.
-  - Per-node disk/memory/swap headroom and ingress routing health checks.
-- [ ] `un caddy sync` — automatically generate and apply ingress routes from `host=...` service tags.
+- [x] `un doctor` — one-command cluster health audit:
+  - mTLS certificate expiration & CA signature checks (`ca.pem`, `server.pem`, and worker `client.pem`).
+  - Server quorum and Raft voter checks.
+  - Per-node disk/memory headroom and ingress routing health checks.
+- [x] `un caddy sync` — automatically generate, validate, merge, and reload ingress routes from `host=...` service tags over SSH.
 
 ---
 
-## `v0.5` — Backup, Restore & Multi-Platform Release *(Advanced)*
+## `v0.5` — Backup, Restore & Multi-Platform Release *(Implemented)*
 Goal: disaster recovery, state durability, and zero-friction cross-platform distribution.
 
-- [ ] `un backup`:
+- [x] `un backup`:
   - Capture Nomad Raft snapshots (`/v1/operator/snapshot`) containing jobs, ACL policies, tokens, and cluster state.
-  - Bundle encrypted PKI certs and `contexts.yaml`.
-  - Optional persistent host-volume backups (`tar.zst` archive or `restic` sync to S3-compatible storage).
-- [ ] `un restore <bundle>`:
-  - Guided Raft snapshot and volume restoration with verification and `--dry-run`.
-- [ ] Automated cross-platform releases (`darwin/arm64`, `darwin/amd64`, `linux/arm64`, `linux/amd64`) via GitHub Actions and GoReleaser for both `go install` and prebuilt binaries.
+  - Bundle AES-256-GCM encrypted PKI certs and `contexts.yaml` (`--passphrase` / `UN_BACKUP_PASSPHRASE`).
+  - Optional persistent host-volume backups (`--include-volumes`) and `rclone` S3 sync (`--remote`).
+- [x] `un restore <bundle>`:
+  - Guided Raft snapshot, PKI/config, and volume restoration with passphrase verification and `--dry-run`.
+- [x] Automated cross-platform releases (`darwin/arm64`, `darwin/amd64`, `linux/arm64`, `linux/amd64`) via GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) and `.goreleaser.yaml`.
+
+---
+
+## Manual E2E Test Checklist (`v0.1` – `v0.5`)
+Track live validation on real VPSes separately from unit-tested implementation:
+
+### 1. Provisioning & Preflight (`v0.3`)
+- [ ] Run `un master preflight <vm>` and verify OS, sudo, RAM/swap, disk, ports (`4646/4647/4648`), and mesh checks.
+- [ ] Re-bootstrap Master + Worker with `--post-script` (inline or `.sh` file) and verify hook runs on both Master & Worker (`machine_hook` inherited).
+- [ ] (Optional) Test `--mesh headscale --login-server <url>` and `--mesh wireguard --wg-iface wg0` on live nodes.
+
+### 2. Core Read, Proxy UI & Context Filtering (`v0.1`)
+- [ ] Run `un ui` and confirm Nomad Web UI opens on `http://127.0.0.1:14646/ui/jobs?ott=...` without TLS warning or manual token paste.
+- [ ] Deploy a sample job and verify `un ls --project ... --tag ...`, `un ps [-a]`, `un inspect <job>`, `un logs <job> -f -n 50`, and `un exec <job> -- env`.
+
+### 3. Declarative Deploy, Secrets & Lifecycle (`v0.2`)
+- [ ] Scaffold `un init` in a sample directory and verify inherited context defaults.
+- [ ] Test `un.yaml` with `env_vars`, `.env` (`env_file`), `bws` secret mapping, and `prestart` task using `un deploy --render-only` (check redaction) and `un deploy --dry-run`.
+- [ ] Run `un deploy -y` and verify live container + HTTP health check + `domains:` tag.
+- [ ] Verify lifecycle transitions: `un scale <job> 2`, `un restart <job>`, `un rollback <job> -y`, and `un stop <job> --purge -y`.
+
+### 4. Cluster Health & Caddy Sync (`v0.4`)
+- [ ] Run `un doctor` on a live running cluster and verify Quorum, Certs, Nodes (RAM/Disk), and Ingress report `PASS`.
+- [ ] Run `un caddy status --vm <ingress_vm>` and `un caddy snippet`.
+- [ ] Run `un caddy sync --vm <ingress_vm> --dry-run`, then `un caddy sync --vm <ingress_vm> -y` and verify HTTPS/reverse proxy responds.
+
+### 5. Disaster Recovery & Release (`v0.5`)
+- [ ] Run `un backup --passphrase-env UN_BACKUP_PASSPHRASE` (and optionally `--include-volumes` / `--remote`).
+- [ ] Run `un restore <bundle> --dry-run` (plus negative test with wrong passphrase) and full `un restore <bundle> -y` into a recovery test cluster.
+- [ ] Tag a GitHub release (`git tag v0.5.0 && git push origin v0.5.0`) and verify GoReleaser publishes multi-arch tarballs + `checksums.txt`.

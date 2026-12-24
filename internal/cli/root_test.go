@@ -547,3 +547,31 @@ func TestV02InitDeployRenderAndCaddySnippetOffline(t *testing.T) {
 		t.Fatalf("expected missing <job> error on `un stop`, got: %v", err)
 	}
 }
+
+func TestV03V04V05CommandsHelpAndValidation(t *testing.T) {
+	for _, pair := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"master", "init", "--help"}, "--login-server"},
+		{[]string{"master", "preflight", "--help"}, "--wg-iface"},
+		{[]string{"worker", "add", "--help"}, "--post-script"},
+		{[]string{"context", "create", "--help"}, "--machine-hook"},
+		{[]string{"doctor", "--help"}, "--cert-warn-days"},
+		{[]string{"caddy", "sync", "--help"}, "--caddyfile"},
+		{[]string{"backup", "--help"}, "--include-volumes"},
+		{[]string{"restore", "--help"}, "--skip-raft"},
+	} {
+		out, _, err := runCLIForTest(pair.args...)
+		if err != nil || !strings.Contains(out, pair.want) {
+			t.Fatalf("help check for %v failed: want %q got=%q err=%v", pair.args, pair.want, out, err)
+		}
+	}
+
+	if _, _, err := runCLIForTest("master", "preflight"); err == nil || !strings.Contains(err.Error(), "<user@host[:port]|vm_alias>") {
+		t.Fatalf("expected missing target error on `un master preflight`, got: %v", err)
+	}
+	if _, _, err := runCLIForTest("restore"); err == nil || !strings.Contains(err.Error(), "<bundle>") {
+		t.Fatalf("expected missing <bundle> error on `un restore`, got: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -51,10 +52,19 @@ func (c *CLI) Run(ctx context.Context, script string) (string, error) {
 
 // RunCmd executes an explicit remote command with optional stdin data.
 func (c *CLI) RunCmd(ctx context.Context, remoteCmd, stdin string) (string, error) {
+	var r io.Reader
+	if stdin != "" {
+		r = strings.NewReader(stdin)
+	}
+	return c.RunInput(ctx, r, remoteCmd)
+}
+
+// RunInput executes remoteCmd feeding binary or text stdin cleanly.
+func (c *CLI) RunInput(ctx context.Context, stdin io.Reader, remoteCmd string) (string, error) {
 	args := append(BaseArgs(c.Target), c.Target.Destination(), remoteCmd)
 	cmd := exec.CommandContext(ctx, "ssh", args...)
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
+	if stdin != nil {
+		cmd.Stdin = stdin
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -69,6 +79,26 @@ func (c *CLI) RunCmd(ctx context.Context, remoteCmd, stdin string) (string, erro
 		return stdout.String(), formatSSHError(c.Target, err, msg)
 	}
 	return stdout.String(), nil
+}
+
+// RunBytes executes script via `bash -se` and returns raw binary stdout bytes.
+func (c *CLI) RunBytes(ctx context.Context, script string) ([]byte, error) {
+	args := append(BaseArgs(c.Target), c.Target.Destination(), "bash -se")
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd.Stdin = strings.NewReader(script)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return nil, formatSSHError(c.Target, err, msg)
+	}
+	return stdout.Bytes(), nil
 }
 
 func formatSSHError(t config.SSHTarget, err error, detail string) error {

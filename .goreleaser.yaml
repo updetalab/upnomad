@@ -1,0 +1,39 @@
+version: 2
+
+project_name: upnomad
+
+before:
+  hooks:
+    - go test ./...
+
+builds:
+  - id: un
+    main: ./cmd/un
+    binary: un
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - arm64
+      - amd64
+    ldflags:
+      - -s -w -X github.com/updetalab/upnomad/internal/cli.Version={{ .Version }}
+
+archives:
+  - id: un-archive
+    builds:
+      - un
+    format: tar.gz
+    name_template: "un_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"

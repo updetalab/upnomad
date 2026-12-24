@@ -49,6 +49,10 @@ type ContextSpec struct {
 	ClusterDir   string     `yaml:"cluster_dir,omitempty" json:"cluster_dir,omitempty"`
 	MasterNode   string     `yaml:"master_node,omitempty" json:"master_node,omitempty"`
 	MeshIP       string     `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
+	MeshMode     string     `yaml:"mesh_mode,omitempty" json:"mesh_mode,omitempty"`
+	LoginServer  string     `yaml:"login_server,omitempty" json:"login_server,omitempty"`
+	WGInterface  string     `yaml:"wg_interface,omitempty" json:"wg_interface,omitempty"`
+	MachineHook  string     `yaml:"machine_hook,omitempty" json:"machine_hook,omitempty"`
 	DBHost       string     `yaml:"db_host,omitempty" json:"db_host,omitempty"`
 	TailscaleKey string     `yaml:"tailscale_key,omitempty" json:"-"`
 }

@@ -58,15 +58,16 @@ un context rm <name>               # delete a saved context
 ## `un master`, `un worker`, & `un machine` — Cluster Nodes
 
 ```bash
-# Master (Nomad server) commands
-un master init <user@host[:port]|vm_alias> [-i key] [--name master-01] [--datacenter lab] [--mesh tailscale|none] [--dry-run]
+# Master (Nomad server) commands (`--mesh`: tailscale | headscale | wireguard | none)
+un master preflight <user@host[:port]|vm_alias> [--mesh tailscale|wireguard] [--wg-iface wg0]
+un master init <user@host[:port]|vm_alias> [-i key] [--name master-01] [--datacenter lab] [--mesh tailscale|headscale|wireguard|none] [--login-server https://hs.example.com] [--wg-iface wg0] [--post-script hook.sh] [--skip-preflight] [--dry-run]
 un master init <target> --with-worker [--env staging] [--region default] [--force]   # colocate Worker on Master (needs >= 1800 MB RAM unless --force)
 un master enable-worker [--env staging] [--region default] [--force] [--dry-run]
 un master disable-worker [-y] [--dry-run]
 un master ls [-v] [--json]
 
 # Worker (Nomad client) commands (target Nomad node name/ID; SSH resolved via vms.yaml)
-un worker add <user@host[:port]|vm_alias> [--name worker-01] [--env staging] [--region nat-lab] [--force] [--dry-run]
+un worker add <user@host[:port]|vm_alias> [--name worker-01] [--mesh ...] [--login-server ...] [--wg-iface wg0] [--post-script hook.sh] [--skip-preflight] [--env staging] [--region nat-lab] [--force] [--dry-run]
 un worker ls [-v] [--json]
 un worker drain <node_name_or_id> [--deadline 2m] [-y]
 un worker ready <node_name_or_id>
@@ -104,6 +105,17 @@ un rollback <job> [--version N] [-y]
 un stop <job> [--purge] [-y]
 un caddy status [--vm <alias>] [--json]
 un caddy snippet [job | un.yaml] [--domain example.com --upstream 100.x:port]
+un caddy sync [--vm <alias>] [--caddyfile /etc/caddy/Caddyfile] [--dry-run] [-y]
+```
+
+---
+
+## `un doctor`, `un backup`, & `un restore` (`v0.4` – `v0.5`)
+
+```bash
+un doctor [--cert-warn-days 30] [--json]                   # audit certs, server quorum, node RAM/disk headroom, and ingress routes
+un backup [--out cluster.tar.gz.enc] [--passphrase-env UN_BACKUP_PASSPHRASE] [--include-volumes] [--remote s3:bucket] [--dry-run] [--json]
+un restore <bundle> [--passphrase-env UN_BACKUP_PASSPHRASE] [--skip-raft] [--skip-config] [--skip-volumes] [--dry-run] [-y]
 ```
 
 ---

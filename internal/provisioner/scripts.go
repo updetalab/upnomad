@@ -31,12 +31,21 @@ fi
 
 // TailscaleSetupScript installs Tailscale if missing, joins the tailnet, and prints the IPv4 mesh IP.
 func TailscaleSetupScript(hostname, authKey string) string {
+	return TailscaleSetupWithServerScript(hostname, authKey, "")
+}
+
+// TailscaleSetupWithServerScript installs Tailscale and joins Tailscale SaaS or a Headscale --login-server.
+func TailscaleSetupWithServerScript(hostname, authKey, loginServer string) string {
+	loginFlag := ""
+	if loginServer != "" {
+		loginFlag = fmt.Sprintf(" --login-server=%q", loginServer)
+	}
 	return fmt.Sprintf(`set -euo pipefail
 if ! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sudo sh >/dev/null
 fi
 sudo systemctl enable --now tailscaled >/dev/null 2>&1 || true
-sudo tailscale up --authkey=%q --hostname=%q --accept-routes=false >/dev/null
+sudo tailscale up --authkey=%q --hostname=%q --accept-routes=false%s >/dev/null
 for i in $(seq 1 15); do
   IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)
   if [ -n "$IP" ]; then
@@ -47,7 +56,28 @@ for i in $(seq 1 15); do
 done
 echo "tailscale IPv4 did not become ready" >&2
 exit 1
-`, authKey, hostname)
+`, authKey, hostname, loginFlag)
+}
+
+// WireGuardMeshIPScript verifies the WireGuard interface exists and prints its IPv4 address.
+func WireGuardMeshIPScript(iface string) string {
+	if iface == "" {
+		iface = "wg0"
+	}
+	return fmt.Sprintf(`set -euo pipefail
+IFACE=%q
+if ! ip link show dev "$IFACE" >/dev/null 2>&1; then
+  if command -v wg-quick >/dev/null 2>&1 && [ -f "/etc/wireguard/${IFACE}.conf" ]; then
+    sudo systemctl enable --now "wg-quick@${IFACE}" >/dev/null 2>&1 || sudo wg-quick up "$IFACE"
+  fi
+fi
+IP=$(ip -4 -o addr show dev "$IFACE" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1 || true)
+if [ -z "$IP" ]; then
+  echo "WireGuard interface $IFACE has no IPv4 address configured" >&2
+  exit 1
+fi
+echo "$IP"
+`, iface)
 }
 
 // DockerInstallScript installs core Docker Engine packages (skipping heavy plugins unless withCompose is true).

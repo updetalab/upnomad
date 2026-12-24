@@ -25,6 +25,9 @@ func (f *fakeSSHRunner) Run(_ context.Context, script string) (string, error) {
 
 func (f *fakeSSHRunner) RunCmd(_ context.Context, _ string, stdin string) (string, error) {
 	f.scripts = append(f.scripts, stdin)
+	if strings.Contains(stdin, "SUDO_OK=") && strings.Contains(stdin, "DISK_FREE_MB=") {
+		return "OS=Ubuntu 24.04 (x86_64)\nOS_ID=ubuntu\nSUDO_OK=1\nRAM_MB=2048\nSWAP_MB=1024\nCPU_CORES=2\nDISK_FREE_MB=10000\nBUSY_PORTS=\nTS_BIN=1\nWG_IP=\nSYSTEMCTL_OK=1\n", nil
+	}
 	if strings.Contains(stdin, "NOMAD_PRESENT=1") {
 		if f.nomadPresent {
 			return "NOMAD_PRESENT=1\n", nil
@@ -234,8 +237,8 @@ func TestValidateMixedMasterSpecsAndToggle(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "insufficient Master VPS specs") {
 		t.Fatalf("expected insufficient specs error on 956MB master, got %v", err)
 	}
-	if len(lowRunner.scripts) != 2 {
-		t.Fatalf("expected fast fail after preflight checks only, ran %d scripts", len(lowRunner.scripts))
+	if len(lowRunner.scripts) != 3 {
+		t.Fatalf("expected fast fail after 3 preflight checks only, ran %d scripts", len(lowRunner.scripts))
 	}
 
 	// 2. Forcing mixed mode on 1 GB should succeed and issue a cert containing client.global.nomad SAN.
