@@ -3,6 +3,8 @@ package tunnel
 import (
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -64,6 +66,13 @@ func StartUIProxy(ctx context.Context, upstreamURL string, spec *config.ContextS
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = httpClient.Transport
 	proxy.FlushInterval = 100 * time.Millisecond
+	proxy.ErrorLog = log.New(io.Discard, "", 0)
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		if ctx.Err() != nil || r.Context().Err() != nil {
+			return
+		}
+		http.Error(w, fmt.Sprintf("Nomad UI proxy error: %v", err), http.StatusBadGateway)
+	}
 	origDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		origDirector(req)

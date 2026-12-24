@@ -202,8 +202,12 @@ func RunDoctorChecks(client *api.Client, ctxName, pkiDir string, warnDays int) (
 			}
 		}
 	}
+	votersDesc := fmt.Sprintf("voters=%d", qc.RaftVoters)
+	if rErr != nil {
+		votersDesc = "voters=n/a"
+	}
 	if qc.Detail == "" {
-		qc.Detail = fmt.Sprintf("leader=%s, members=%d/%d alive, voters=%d", valueOrDefault(qc.Leader, "-"), qc.MembersAlive, qc.MembersTotal, qc.RaftVoters)
+		qc.Detail = fmt.Sprintf("leader=%s, members=%d/%d alive, %s", valueOrDefault(qc.Leader, "-"), qc.MembersAlive, qc.MembersTotal, votersDesc)
 	}
 	report.Quorum = qc
 
@@ -232,21 +236,34 @@ func RunDoctorChecks(client *api.Client, ctxName, pkiDir string, warnDays int) (
 				if stats.Memory != nil && stats.Memory.Total > 0 {
 					nc.MemUsedPct = float64(stats.Memory.Used) * 100 / float64(stats.Memory.Total)
 				}
+				diskMount := ""
+				if stats.AllocDirStats != nil && stats.AllocDirStats.Size > 0 {
+					nc.DiskUsedPct = stats.AllocDirStats.UsedPercent
+					diskMount = stats.AllocDirStats.Mountpoint
+				}
 				for _, d := range stats.DiskStats {
-					if d != nil && d.UsedPercent > nc.DiskUsedPct {
-						nc.DiskUsedPct = d.UsedPercent
+					if d == nil || isVirtualDiskMount(d.Device, d.Mountpoint) {
+						continue
 					}
+					if d.UsedPercent > nc.DiskUsedPct {
+						nc.DiskUsedPct = d.UsedPercent
+						diskMount = d.Mountpoint
+					}
+				}
+				diskInfo := fmt.Sprintf("disk=%.1f%%", nc.DiskUsedPct)
+				if diskMount != "" {
+					diskInfo = fmt.Sprintf("disk=%.1f%% (%s)", nc.DiskUsedPct, diskMount)
 				}
 				switch {
 				case nc.MemUsedPct >= 95 || nc.DiskUsedPct >= 90:
 					nc.Status = "fail"
-					nc.Detail = fmt.Sprintf("critical resource pressure (mem=%.1f%%, disk=%.1f%%)", nc.MemUsedPct, nc.DiskUsedPct)
+					nc.Detail = fmt.Sprintf("critical resource pressure (mem=%.1f%%, %s)", nc.MemUsedPct, diskInfo)
 					report.Errors = append(report.Errors, fmt.Sprintf("node %s: %s", n.Name, nc.Detail))
 				case nc.MemUsedPct >= 85 || nc.DiskUsedPct >= 80:
 					nc.Status = "warn"
-					nc.Detail = fmt.Sprintf("elevated resource usage (mem=%.1f%%, disk=%.1f%%)", nc.MemUsedPct, nc.DiskUsedPct)
+					nc.Detail = fmt.Sprintf("elevated resource usage (mem=%.1f%%, %s)", nc.MemUsedPct, diskInfo)
 				default:
-					nc.Detail = fmt.Sprintf("ready (mem=%.1f%%, disk=%.1f%%)", nc.MemUsedPct, nc.DiskUsedPct)
+					nc.Detail = fmt.Sprintf("ready (mem=%.1f%%, %s)", nc.MemUsedPct, diskInfo)
 				}
 			} else {
 				nc.Detail = "ready (host stats unavailable)"
@@ -301,4 +318,16 @@ func MergeCaddyfileBlock(existing, snippet string) string {
 		return block
 	}
 	return trimmed + "\n\n" + block
+}
+
+func isVirtualDiskMount(device, mountpoint string) bool {
+	if strings.HasPrefix(device, "/dev/loop") {
+		return true
+	}
+	for _, pfx := range []string{"/snap", "/dev", "/sys", "/proc", "/run", "/boot/efi"} {
+		if mountpoint == pfx || strings.HasPrefix(mountpoint, pfx+"/") {
+			return true
+		}
+	}
+	return false
 }

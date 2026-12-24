@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,9 +20,13 @@ import (
 )
 
 func openNomadSession(cmd *cobra.Command, rootOpts *rootOptions) (*config.ContextSpec, string, *tunnel.Session, *api.Client, error) {
-	spec, ctxName, err := config.ResolveActiveContext(rootOpts.contextName)
+	spec, source, err := config.ResolveActiveContext(rootOpts.contextName)
 	if err != nil {
 		return nil, "", nil, nil, err
+	}
+	ctxName := source
+	if spec != nil && strings.TrimSpace(spec.Name) != "" {
+		ctxName = spec.Name
 	}
 	sess, err := tunnel.Open(cmd.Context(), spec)
 	if err != nil {
@@ -266,13 +271,45 @@ func newLogsCmd(rootOpts *rootOptions) *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			return nomad.StreamLogs(ctx, client, alloc, nomad.LogsOptions{
+			out := mustOut(cmd)
+			opts := nomad.LogsOptions{
 				Task:   taskFlag,
 				Alloc:  allocFlag,
 				Stderr: stderrFlag,
 				Follow: followFlag,
 				Lines:  linesFlag,
-			}, mustOut(cmd))
+			}
+			if followFlag {
+				stream := "stdout"
+				if stderrFlag {
+					stream = "stderr"
+				}
+				if taskName, rErr := nomad.ResolveTask(alloc, taskFlag); rErr == nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Streaming %s logs for %s (alloc=%s, task=%s)... Ctrl+C to stop.\n", stream, args[0], shortID(alloc.ID), taskName)
+				}
+				return nomad.StreamLogs(ctx, client, alloc, opts, out)
+			}
+
+			var buf bytes.Buffer
+			if err := nomad.StreamLogs(ctx, client, alloc, opts, &buf); err != nil {
+				return err
+			}
+			if buf.Len() > 0 || stderrFlag {
+				_, _ = out.Write(buf.Bytes())
+				return nil
+			}
+			// Stdout was empty in non-follow mode; automatically check stderr for error output.
+			opts.Stderr = true
+			if err := nomad.StreamLogs(ctx, client, alloc, opts, &buf); err != nil {
+				return err
+			}
+			if buf.Len() > 0 {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "(stdout empty; showing stderr)")
+				_, _ = out.Write(buf.Bytes())
+				return nil
+			}
+			_, _ = fmt.Fprintln(out, "(no stdout or stderr logs recorded yet)")
+			return nil
 		},
 	}
 	cmd.Flags().BoolVarP(&followFlag, "follow", "f", false, "Follow log output continuously")
