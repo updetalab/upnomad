@@ -223,8 +223,8 @@ func CreateDatabase(ctx context.Context, runner sshx.Runner, host *config.DbHost
 	dataHost := host.EffectiveDataHost()
 	pgPort := host.EffectivePGPort()
 	poolPort := host.EffectivePgBouncerPort()
-	dsnDirect := BuildDSN(userName, password, dataHost, pgPort, dbName)
-	dsnPooler := BuildDSN(userName, password, dataHost, poolPort, dbName)
+	dsnDirect := BuildDSNWithTLS(userName, password, dataHost, pgPort, dbName, host != nil && host.TLS)
+	dsnPooler := BuildDSNWithTLS(userName, password, dataHost, poolPort, dbName, host != nil && host.TLS)
 	chosenPort := pgPort
 	chosenDSN := dsnDirect
 	if opts.Pooler {
@@ -282,7 +282,7 @@ func RotatePassword(ctx context.Context, runner sshx.Runner, host *config.DbHost
 	if pooler {
 		port = host.EffectivePgBouncerPort()
 	}
-	return BuildDSN(validUser, password, host.EffectiveDataHost(), port, validDB), nil
+	return BuildDSNWithTLS(validUser, password, host.EffectiveDataHost(), port, validDB, host != nil && host.TLS), nil
 }
 
 // RunBackup invokes backup.sh on the DB host.

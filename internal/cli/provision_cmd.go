@@ -19,6 +19,7 @@ func newMasterCmd(rootOpts *rootOptions) *cobra.Command {
 	}
 	cmd.AddCommand(
 		newMasterInitCmd(rootOpts),
+		newMasterJoinCmd(rootOpts),
 		newMasterLsCmd(rootOpts),
 		newMasterEnableWorkerCmd(rootOpts),
 		newMasterDisableWorkerCmd(rootOpts),
@@ -42,6 +43,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 		advertiseIP     string
 		swapMB          int
 		nomadVersion    string
+		serversCount    int
+		volumeFlags     []string
 		env             string
 		region          string
 		postScript      string
@@ -111,6 +114,10 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				masterRegion = region
 			}
 
+			hostVolumes, vErr := parseVolumeFlags(volumeFlags)
+			if vErr != nil {
+				return vErr
+			}
 			res, err := provisioner.ProvisionMaster(cmd.Context(), &sshx.CLI{Target: target}, provisioner.MasterOptions{
 				ContextName:      ctxName,
 				NodeName:         nodeName,
@@ -124,6 +131,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 				AdvertiseIP:      advertiseIP,
 				SwapMB:           swapMB,
 				NomadVersion:     nomadVersion,
+				BootstrapExpect:  serversCount,
+				HostVolumes:      hostVolumes,
 				WithWorker:       withWorker,
 				Env:              masterEnv,
 				Region:           masterRegion,
@@ -175,6 +184,8 @@ func newMasterInitCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&advertiseIP, "advertise-ip", "", "Explicit advertise IP override")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
 	cmd.Flags().StringVar(&nomadVersion, "nomad-version", provisioner.DefaultNomadVersion, "HashiCorp Nomad version to install")
+	cmd.Flags().IntVar(&serversCount, "servers", 1, "Expected HA Nomad server count (e.g. 3 with `un master join`)")
+	cmd.Flags().StringArrayVar(&volumeFlags, "volume", nil, "Host volume for colocated worker (`name=/host/path`, repeatable)")
 	cmd.Flags().BoolVar(&withWorker, "with-worker", false, "Also enable Nomad Worker (client + Docker) on this Master VPS (requires >= 1800 MB RAM)")
 	cmd.Flags().StringVar(&env, "env", "staging", "Node metadata env label when --with-worker is set")
 	cmd.Flags().StringVar(&region, "region", "default", "Node metadata region label when --with-worker is set")
@@ -353,6 +364,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 		region        string
 		swapMB        int
 		nomadVersion  string
+		volumeFlags   []string
 		postScript    string
 		skipPreflight bool
 		force         bool
@@ -428,6 +440,10 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 				onStep = prog.Step
 			}
 
+			hostVolumes, vErr := parseVolumeFlags(volumeFlags)
+			if vErr != nil {
+				return vErr
+			}
 			res, err := provisioner.ProvisionWorker(cmd.Context(), &sshx.CLI{Target: target}, provisioner.WorkerOptions{
 				MasterContext:    masterCtx,
 				NodeName:         nodeName,
@@ -442,6 +458,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 				Region:           region,
 				SwapMB:           swapMB,
 				NomadVersion:     nomadVersion,
+				HostVolumes:      hostVolumes,
 				PostScript:       postScript,
 				SkipPreflight:    skipPreflight,
 				Force:            force,
@@ -480,6 +497,7 @@ func newWorkerAddCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&region, "region", "nat-lab", "Nomad node meta.region")
 	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB (0 skips swap creation)")
 	cmd.Flags().StringVar(&nomadVersion, "nomad-version", provisioner.DefaultNomadVersion, "HashiCorp Nomad version to install")
+	cmd.Flags().StringArrayVar(&volumeFlags, "volume", nil, "Declare a Nomad host_volume (`name=/host/path`, repeatable)")
 	cmd.Flags().StringVar(&postScript, "post-script", "", "Optional local shell script path or inline hook executed after joining")
 	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Skip pre-provision host readiness diagnostics")
 	cmd.Flags().BoolVar(&force, "force", false, "Re-provision even if Nomad is already installed/active on this VM")
@@ -541,6 +559,150 @@ func newMasterPreflightCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&wgIface, "wg-iface", "wg0", "WireGuard interface name")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output JSON")
 	return cmd
+}
+
+func newMasterJoinCmd(rootOpts *rootOptions) *cobra.Command {
+	var (
+		sshPort       int
+		keyPath       string
+		nodeName      string
+		mesh          string
+		tailscaleKey  string
+		loginServer   string
+		wgIface       string
+		advertiseIP   string
+		swapMB        int
+		nomadVersion  string
+		serversCount  int
+		postScript    string
+		skipPreflight bool
+		force         bool
+		copyID        bool
+		dryRun        bool
+	)
+	cmd := &cobra.Command{
+		Use:     "join <user@host[:port]|vm_alias>",
+		Short:   "Join an additional Nomad Server VPS to the active Master HA quorum",
+		Example: `  un master join master-02 --servers 3`,
+		Args:    requireExactArg("un master join ubuntu@203.0.113.15:22 --name master-02 --servers 3"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			masterCtx, _, err := config.ResolveActiveContext(rootOpts.contextName)
+			if err != nil {
+				return err
+			}
+			if masterCtx == nil {
+				return fmt.Errorf("select an active Master context first (`un context use <name>` or `-c <name>`)")
+			}
+			target, savedVM, err := config.ResolveSSHTarget(args[0], sshPort, keyPath, masterCtx)
+			if err != nil {
+				return err
+			}
+			if !cmd.Flags().Changed("name") && savedVM != nil && savedVM.Name != "" {
+				nodeName = defaultNodeNameForVM("master", savedVM.Name)
+			}
+			if strings.TrimSpace(tailscaleKey) == "" {
+				tailscaleKey = strings.TrimSpace(os.Getenv("TS_AUTHKEY"))
+			}
+			if strings.TrimSpace(tailscaleKey) == "" {
+				tailscaleKey = strings.TrimSpace(masterCtx.TailscaleKey)
+			}
+			if !cmd.Flags().Changed("login-server") && masterCtx.LoginServer != "" {
+				loginServer = masterCtx.LoginServer
+			}
+			if !cmd.Flags().Changed("wg-iface") && masterCtx.WGInterface != "" {
+				wgIface = masterCtx.WGInterface
+			}
+			if !cmd.Flags().Changed("mesh") && masterCtx.MeshMode != "" {
+				mesh = masterCtx.MeshMode
+			}
+			if err := validateMeshMode(mesh); err != nil {
+				return err
+			}
+
+			if !dryRun {
+				cli := &sshx.CLI{Target: target}
+				if err := cli.EnsureAccess(cmd.Context(), copyID, func(msg string) (bool, error) {
+					return confirmPrompt(cmd, msg)
+				}); err != nil {
+					return err
+				}
+			}
+
+			var prog *stepProgress
+			var onStep func(int, int, string)
+			if !dryRun {
+				prog = newStepProgress(cmd.ErrOrStderr())
+				onStep = prog.Step
+			}
+
+			res, err := provisioner.ProvisionMasterJoin(cmd.Context(), &sshx.CLI{Target: target}, provisioner.MasterOptions{
+				MasterContext:    masterCtx,
+				NodeName:         nodeName,
+				Target:           target,
+				Mesh:             mesh,
+				TailscaleAuthKey: tailscaleKey,
+				LoginServer:      loginServer,
+				WGInterface:      wgIface,
+				AdvertiseIP:      advertiseIP,
+				SwapMB:           swapMB,
+				NomadVersion:     nomadVersion,
+				BootstrapExpect:  serversCount,
+				PostScript:       postScript,
+				SkipPreflight:    skipPreflight,
+				Force:            force,
+				DryRun:           dryRun,
+				OnStep:           onStep,
+			})
+			if prog != nil {
+				prog.Finish(err)
+			}
+			if err != nil {
+				return err
+			}
+			out := mustOut(cmd)
+			if dryRun {
+				_, _ = fmt.Fprintf(out, "# Dry-run Nomad Master peer plan (advertise=%s)\n\n%s", res.AdvertiseIP, res.HCL)
+				return nil
+			}
+			_, _ = fmt.Fprintf(out, "Nomad Master peer provisioned and joined HA quorum (%s)!\n", res.AdvertiseIP)
+			_, _ = fmt.Fprintf(out, "Verify with: un master ls\n")
+			return nil
+		},
+	}
+	cmd.Flags().IntVarP(&sshPort, "port", "p", 0, "SSH port override")
+	cmd.Flags().StringVarP(&keyPath, "key", "i", "", "SSH private key path")
+	cmd.Flags().StringVar(&nodeName, "name", "master-02", "Nomad server node name")
+	cmd.Flags().StringVar(&mesh, "mesh", "tailscale", "Mesh networking mode (`tailscale` | `headscale` | `wireguard` | `none`)")
+	cmd.Flags().StringVar(&tailscaleKey, "tailscale-key", "", "Tailscale/Headscale auth key")
+	cmd.Flags().StringVar(&loginServer, "login-server", "", "Headscale login server URL")
+	cmd.Flags().StringVar(&wgIface, "wg-iface", "wg0", "WireGuard interface name")
+	cmd.Flags().StringVar(&advertiseIP, "advertise-ip", "", "Explicit advertise IP override")
+	cmd.Flags().IntVar(&swapMB, "swap", provisioner.DefaultSwapMB, "Swap size in MB")
+	cmd.Flags().StringVar(&nomadVersion, "nomad-version", provisioner.DefaultNomadVersion, "Nomad binary version")
+	cmd.Flags().IntVar(&serversCount, "servers", 3, "Expected HA Nomad server quorum count (`bootstrap_expect`)")
+	cmd.Flags().StringVar(&postScript, "post-script", "", "Optional post-provision shell hook")
+	cmd.Flags().BoolVar(&skipPreflight, "skip-preflight", false, "Skip pre-provision host checks")
+	cmd.Flags().BoolVar(&force, "force", false, "Re-provision existing Nomad server")
+	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Auto-copy matching .pub SSH key if needed")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview nomad.hcl without touching the VPS")
+	return cmd
+}
+
+func parseVolumeFlags(raw []string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(raw))
+	for _, entry := range raw {
+		name, hostPath, ok := strings.Cut(strings.TrimSpace(entry), "=")
+		name = strings.TrimSpace(name)
+		hostPath = strings.TrimSpace(hostPath)
+		if !ok || name == "" || !strings.HasPrefix(hostPath, "/") {
+			return nil, fmt.Errorf("invalid --volume %q: expected `name=/absolute/host/path`", entry)
+		}
+		out[name] = hostPath
+	}
+	return out, nil
 }
 
 func defaultNodeNameForVM(rolePrefix, vmName string) string {

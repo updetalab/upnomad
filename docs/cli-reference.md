@@ -8,6 +8,7 @@
   - `UN_CONTEXT`: override active context name
   - `UN_DB_HOST`: override default `un db` host
   - `TS_AUTHKEY`: Tailscale reusable pre-authorized auth key
+  - `UN_SSH_STRICT_HOSTKEY`: enforce `StrictHostKeyChecking=yes` when set to `1`/`yes` (default: `accept-new`)
   - `NOMAD_ADDR`, `NOMAD_TOKEN`, `NOMAD_CACERT`: fallback Nomad connection vars when no context is active
 
 ---
@@ -60,14 +61,15 @@ un context rm <name>               # delete a saved context
 ```bash
 # Master (Nomad server) commands (`--mesh`: tailscale | headscale | wireguard | none)
 un master preflight <user@host[:port]|vm_alias> [--mesh tailscale|wireguard] [--wg-iface wg0]
-un master init <user@host[:port]|vm_alias> [-i key] [--name master-01] [--datacenter lab] [--mesh tailscale|headscale|wireguard|none] [--login-server https://hs.example.com] [--wg-iface wg0] [--post-script hook.sh] [--skip-preflight] [--dry-run]
-un master init <target> --with-worker [--env staging] [--region default] [--force]   # colocate Worker on Master (needs >= 1800 MB RAM unless --force)
+un master init <user@host[:port]|vm_alias> [-i key] [--name master-01] [--servers 1|3] [--datacenter lab] [--mesh tailscale|headscale|wireguard|none] [--login-server https://hs.example.com] [--wg-iface wg0] [--post-script hook.sh] [--skip-preflight] [--dry-run]
+un master join <user@host[:port]|vm_alias> [--name master-02] [--servers 3] [--mesh ...] [--post-script hook.sh] [--dry-run]
+un master init <target> --with-worker [--volume name=/host/path] [--env staging] [--region default] [--force]   # colocate Worker on Master (needs >= 1800 MB RAM unless --force)
 un master enable-worker [--env staging] [--region default] [--force] [--dry-run]
 un master disable-worker [-y] [--dry-run]
 un master ls [-v] [--json]
 
 # Worker (Nomad client) commands (target Nomad node name/ID; SSH resolved via vms.yaml)
-un worker add <user@host[:port]|vm_alias> [--name worker-01] [--mesh ...] [--login-server ...] [--wg-iface wg0] [--post-script hook.sh] [--skip-preflight] [--env staging] [--region nat-lab] [--force] [--dry-run]
+un worker add <user@host[:port]|vm_alias> [--name worker-01] [--volume name=/host/path] [--mesh ...] [--login-server ...] [--wg-iface wg0] [--post-script hook.sh] [--skip-preflight] [--env staging] [--region nat-lab] [--force] [--dry-run]
 un worker ls [-v] [--json]
 un worker drain <node_name_or_id> [--deadline 2m] [-y]
 un worker ready <node_name_or_id>
@@ -98,7 +100,7 @@ un cluster destroy [--remove-vms] [-y]                     # uninstall Nomad on 
 
 ```bash
 un init [--name app] [--image img] [--port 80] [--domain app.example.com] [--file un.yaml] [--force]
-un deploy [un.yaml | job.hcl] [--render-only] [--show-secrets] [--dry-run] [--bws-project-id UUID] [-y]
+un deploy [un.yaml | job.hcl] [--render-only] [--show-secrets] [--dry-run] [--secrets-mode env|nomad-var] [--wait=true] [--wait-timeout 5m] [--bws-project-id UUID] [-y]
 un scale <job> <count> [--group <name>]
 un restart <job> [--alloc <id_or_prefix>] [--task <name>]
 un rollback <job> [--version N] [-y]
@@ -126,7 +128,7 @@ un restore <bundle> [--passphrase-env UN_BACKUP_PASSPHRASE] [--skip-raft] [--ski
 un db hosts [--json]                                         # list registered DB hosts
 un db use <host>                                             # set default DB host
 un db rm <host> [-y]                                         # remove local DB host registration
-un db init-node <user@host[:port]|vm_alias> [flags]          # install Postgres (--pg-version 17|18, --pg-image) + PgBouncer + cron backup
+un db init-node <user@host[:port]|vm_alias> [--tls] [flags]    # install Postgres (--pg-version 17|18, --pg-image, --tls ssl=on) + PgBouncer + cron backup
 un db ls [--host <h>] [--json]                               # list databases on host
 un db create <db_name> [--extensions pg_trgm,uuid-ossp] [--pooler] [--bws-key KEY] [--json]
 un db drop <db_name> [--force] [--drop-user] [-y]

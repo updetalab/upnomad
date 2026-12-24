@@ -119,7 +119,7 @@ func SaveTunnelStore(st *TunnelStore) error {
 		return fmt.Errorf("encode tunnels YAML: %w", err)
 	}
 	out := append([]byte(tunnelGeneratedHeader), body...)
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := config.WriteFileAtomicLocked(path, out, 0o600); err != nil {
 		return fmt.Errorf("write tunnels file: %w", err)
 	}
 	return nil

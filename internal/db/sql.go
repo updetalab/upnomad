@@ -70,14 +70,23 @@ func RandomPassword(nBytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// BuildDSN formats a PostgreSQL connection URI with URL-escaped credentials.
+// BuildDSN formats a PostgreSQL connection URI with URL-escaped credentials (sslmode=disable).
 func BuildDSN(user, password, host string, port int, dbName string) string {
+	return BuildDSNWithTLS(user, password, host, port, dbName, false)
+}
+
+// BuildDSNWithTLS formats a PostgreSQL connection URI using sslmode=require when tlsEnabled is true.
+func BuildDSNWithTLS(user, password, host string, port int, dbName string, tlsEnabled bool) string {
+	sslMode := "disable"
+	if tlsEnabled {
+		sslMode = "require"
+	}
 	u := &url.URL{
 		Scheme:   "postgresql",
 		User:     url.UserPassword(user, password),
 		Host:     net.JoinHostPort(host, fmt.Sprintf("%d", port)),
 		Path:     "/" + dbName,
-		RawQuery: "sslmode=disable",
+		RawQuery: "sslmode=" + sslMode,
 	}
 	return u.String()
 }

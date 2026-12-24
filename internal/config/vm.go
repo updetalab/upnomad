@@ -241,7 +241,7 @@ func SaveVMStore(st *VMStore) error {
 	if err != nil {
 		return fmt.Errorf("encode VMs YAML: %w", err)
 	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := WriteFileAtomicLocked(path, out, 0o600); err != nil {
 		return fmt.Errorf("write VMs file: %w", err)
 	}
 	return nil

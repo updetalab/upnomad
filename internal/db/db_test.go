@@ -222,3 +222,32 @@ func TestDatabaseOperations(t *testing.T) {
 		t.Fatalf("DropDatabase: %v", err)
 	}
 }
+
+func TestPostgresTLSComposeAndDSN(t *testing.T) {
+	compose := RenderCompose(ComposeOptions{
+		PostgresImage:  "postgres:17-alpine",
+		PGMajor:        17,
+		PgBouncerImage: DefaultPgBouncerImage,
+		BindIP:         "100.107.61.39",
+		PostgresPort:   5432,
+		PgBouncerPort:  6432,
+		DataDir:        "/opt/upnomad/volumes/postgres",
+		BaseDir:        "/opt/upnomad/postgres",
+		EnableTLS:      true,
+	})
+	for _, want := range []string{
+		`./tls:/etc/postgresql/tls:ro`,
+		`ssl=on`,
+		`ssl_cert_file=/etc/postgresql/tls/server.crt`,
+		`ssl_key_file=/etc/postgresql/tls/server.key`,
+	} {
+		if !strings.Contains(compose, want) {
+			t.Fatalf("TLS compose missing %q:\n%s", want, compose)
+		}
+	}
+
+	tlsDSN := BuildDSNWithTLS("app", "p@ss", "100.107.61.39", 5432, "appdb", true)
+	if !strings.HasSuffix(tlsDSN, "?sslmode=require") {
+		t.Fatalf("expected sslmode=require in TLS DSN, got %q", tlsDSN)
+	}
+}

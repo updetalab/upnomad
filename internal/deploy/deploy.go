@@ -49,27 +49,38 @@ func (s *StringList) UnmarshalYAML(value *yaml.Node) error {
 
 // Manifest represents a declarative `un.yaml` workload definition.
 type Manifest struct {
-	Name       string            `yaml:"name"`
-	Project    string            `yaml:"project,omitempty"`
-	Datacenter string            `yaml:"datacenter,omitempty"`
-	Type       string            `yaml:"type,omitempty"`
-	Tags       []string          `yaml:"tags,omitempty"`
-	Image      string            `yaml:"image"`
-	Command    []string          `yaml:"command,omitempty"`
-	Args       []string          `yaml:"args,omitempty"`
-	Replicas   *int              `yaml:"replicas,omitempty"`
-	Port       int               `yaml:"port,omitempty"`
-	StaticPort bool              `yaml:"static_port,omitempty"`
-	Network    string            `yaml:"network,omitempty"`
-	Domains    []string          `yaml:"domains,omitempty"`
-	Resources  ResourceSpec      `yaml:"resources,omitempty"`
-	Placement  PlacementSpec     `yaml:"placement,omitempty"`
-	Health     HealthSpec        `yaml:"health,omitempty"`
-	Update     UpdateSpec        `yaml:"update,omitempty"`
-	Prestart   *PrestartSpec     `yaml:"prestart,omitempty"`
-	EnvVars    map[string]string `yaml:"env_vars,omitempty"`
-	EnvFile    StringList        `yaml:"env_file,omitempty"`
-	BWS        *BWSSpec          `yaml:"bws,omitempty"`
+	Name        string            `yaml:"name"`
+	Project     string            `yaml:"project,omitempty"`
+	Datacenter  string            `yaml:"datacenter,omitempty"`
+	Type        string            `yaml:"type,omitempty"`
+	Tags        []string          `yaml:"tags,omitempty"`
+	Image       string            `yaml:"image"`
+	Command     []string          `yaml:"command,omitempty"`
+	Args        []string          `yaml:"args,omitempty"`
+	Replicas    *int              `yaml:"replicas,omitempty"`
+	Port        int               `yaml:"port,omitempty"`
+	StaticPort  bool              `yaml:"static_port,omitempty"`
+	Network     string            `yaml:"network,omitempty"`
+	Domains     []string          `yaml:"domains,omitempty"`
+	Volumes     []VolumeSpec      `yaml:"volumes,omitempty"`
+	Resources   ResourceSpec      `yaml:"resources,omitempty"`
+	Placement   PlacementSpec     `yaml:"placement,omitempty"`
+	Health      HealthSpec        `yaml:"health,omitempty"`
+	Update      UpdateSpec        `yaml:"update,omitempty"`
+	Prestart    *PrestartSpec     `yaml:"prestart,omitempty"`
+	SecretsMode string            `yaml:"secrets_mode,omitempty"` // "env" (default) | "nomad-var"
+	EnvVars     map[string]string `yaml:"env_vars,omitempty"`
+	EnvFile     StringList        `yaml:"env_file,omitempty"`
+	BWS         *BWSSpec          `yaml:"bws,omitempty"`
+}
+
+// VolumeSpec attaches a Nomad host volume or CSI volume to the service container.
+type VolumeSpec struct {
+	Name        string `yaml:"name"`
+	Source      string `yaml:"source"`
+	Type        string `yaml:"type,omitempty"` // "host" (default) | "csi"
+	Destination string `yaml:"destination"`
+	ReadOnly    bool   `yaml:"read_only,omitempty"`
 }
 
 // ResourceSpec controls Nomad CPU (MHz) and RAM (MB) reservations.
@@ -173,6 +184,16 @@ func (m *Manifest) ApplyDefaults() {
 	if m.Network == "" {
 		m.Network = "default"
 	}
+	m.SecretsMode = strings.ToLower(strings.TrimSpace(m.SecretsMode))
+	if m.SecretsMode == "" {
+		m.SecretsMode = "env"
+	}
+	for i := range m.Volumes {
+		m.Volumes[i].Type = strings.ToLower(strings.TrimSpace(m.Volumes[i].Type))
+		if m.Volumes[i].Type == "" {
+			m.Volumes[i].Type = "host"
+		}
+	}
 	if m.Replicas == nil {
 		one := 1
 		m.Replicas = &one
@@ -231,6 +252,25 @@ func (m *Manifest) Validate() error {
 	case "default", "mesh":
 	default:
 		return fmt.Errorf("invalid network %q (supported: default, mesh)", m.Network)
+	}
+	switch m.SecretsMode {
+	case "", "env", "nomad-var":
+	default:
+		return fmt.Errorf("invalid secrets_mode %q (supported: env, nomad-var)", m.SecretsMode)
+	}
+	for _, v := range m.Volumes {
+		if !validJobNameRe.MatchString(strings.TrimSpace(v.Name)) {
+			return fmt.Errorf("invalid volume name %q", v.Name)
+		}
+		if strings.TrimSpace(v.Source) == "" {
+			return fmt.Errorf("volume %q requires non-empty source", v.Name)
+		}
+		if !strings.HasPrefix(strings.TrimSpace(v.Destination), "/") {
+			return fmt.Errorf("volume %q destination %q must be an absolute container path", v.Name, v.Destination)
+		}
+		if v.Type != "" && v.Type != "host" && v.Type != "csi" {
+			return fmt.Errorf("volume %q invalid type %q (supported: host, csi)", v.Name, v.Type)
+		}
 	}
 	for _, d := range m.Domains {
 		if strings.TrimSpace(d) == "" {
@@ -382,6 +422,25 @@ func ParseDotEnv(content string) (map[string]string, error) {
 	return out, nil
 }
 
+// NomadVarPath returns the Nomad Variable path storing this job's runtime secrets.
+func (m *Manifest) NomadVarPath() string {
+	return "nomad/jobs/" + strings.TrimSpace(m.Name)
+}
+
+// SplitEnv separates non-secret env vars from secret keys (loaded from .env / bws).
+func (e EnvResolution) SplitEnv() (plain map[string]string, secrets map[string]string) {
+	plain = map[string]string{}
+	secrets = map[string]string{}
+	for k, v := range e.Values {
+		if e.SecretKeys != nil && e.SecretKeys[k] {
+			secrets[k] = v
+		} else {
+			plain[k] = v
+		}
+	}
+	return plain, secrets
+}
+
 // CompileHCL compiles a validated Manifest and resolved env map into Nomad HCL2.
 func CompileHCL(m *Manifest, env EnvResolution, showSecrets bool) string {
 	var b strings.Builder
@@ -471,6 +530,21 @@ func CompileHCL(m *Manifest, env EnvResolution, showSecrets bool) string {
 		fmt.Fprintf(&b, "    }\n")
 	}
 
+	for _, vol := range m.Volumes {
+		vType := vol.Type
+		if vType == "" {
+			vType = "host"
+		}
+		fmt.Fprintf(&b, "\n    volume %s {\n", hclQuote(vol.Name))
+		fmt.Fprintf(&b, "      type      = %s\n", hclQuote(vType))
+		fmt.Fprintf(&b, "      source    = %s\n", hclQuote(vol.Source))
+		fmt.Fprintf(&b, "      read_only = %t\n", vol.ReadOnly)
+		fmt.Fprintf(&b, "    }\n")
+	}
+
+	plainEnv, secretEnv := env.SplitEnv()
+	useNomadVar := strings.EqualFold(m.SecretsMode, "nomad-var") && len(secretEnv) > 0
+
 	if m.Prestart != nil {
 		preName := strings.TrimSpace(m.Prestart.Name)
 		if preName == "" {
@@ -480,8 +554,12 @@ func CompileHCL(m *Manifest, env EnvResolution, showSecrets bool) string {
 		if preImg == "" {
 			preImg = m.Image
 		}
-		preEnv := make(map[string]string, len(env.Values)+len(m.Prestart.EnvVars))
-		for k, v := range env.Values {
+		sourceEnv := env.Values
+		if useNomadVar {
+			sourceEnv = plainEnv
+		}
+		preEnv := make(map[string]string, len(sourceEnv)+len(m.Prestart.EnvVars))
+		for k, v := range sourceEnv {
 			preEnv[k] = v
 		}
 		for k, v := range m.Prestart.EnvVars {
@@ -511,6 +589,9 @@ func CompileHCL(m *Manifest, env EnvResolution, showSecrets bool) string {
 			writeHCLMap(&b, preEnv, "        ", env.SecretKeys, showSecrets)
 			fmt.Fprintf(&b, "      }\n")
 		}
+		if useNomadVar {
+			writeNomadVarTemplate(&b, m.NomadVarPath(), "secrets/prestart.env")
+		}
 		fmt.Fprintf(&b, "\n      resources {\n")
 		fmt.Fprintf(&b, "        cpu    = %d\n", minInt(m.Resources.CPU, 200))
 		fmt.Fprintf(&b, "        memory = %d\n", minInt(m.Resources.MemoryMB, 256))
@@ -536,10 +617,25 @@ func CompileHCL(m *Manifest, env EnvResolution, showSecrets bool) string {
 	}
 	fmt.Fprintf(&b, "      }\n")
 
-	if len(env.Values) > 0 {
-		fmt.Fprintf(&b, "\n      env {\n")
-		writeHCLMap(&b, env.Values, "        ", env.SecretKeys, showSecrets)
+	for _, vol := range m.Volumes {
+		fmt.Fprintf(&b, "\n      volume_mount {\n")
+		fmt.Fprintf(&b, "        volume      = %s\n", hclQuote(vol.Name))
+		fmt.Fprintf(&b, "        destination = %s\n", hclQuote(vol.Destination))
+		fmt.Fprintf(&b, "        read_only   = %t\n", vol.ReadOnly)
 		fmt.Fprintf(&b, "      }\n")
+	}
+
+	appEnv := env.Values
+	if useNomadVar {
+		appEnv = plainEnv
+	}
+	if len(appEnv) > 0 {
+		fmt.Fprintf(&b, "\n      env {\n")
+		writeHCLMap(&b, appEnv, "        ", env.SecretKeys, showSecrets)
+		fmt.Fprintf(&b, "      }\n")
+	}
+	if useNomadVar {
+		writeNomadVarTemplate(&b, m.NomadVarPath(), "secrets/app.env")
 	}
 
 	fmt.Fprintf(&b, "\n      resources {\n")
@@ -729,6 +825,20 @@ func cleanTags(in []string) []string {
 		}
 	}
 	return out
+}
+
+func writeNomadVarTemplate(b *strings.Builder, varPath, dest string) {
+	fmt.Fprintf(b, "\n      template {\n")
+	fmt.Fprintf(b, "        data = <<-EOH\n")
+	fmt.Fprintf(b, "        {{- with nomadVar %q -}}\n", varPath)
+	fmt.Fprintf(b, "        {{- range $k, $v := . }}\n")
+	fmt.Fprintf(b, "        {{ $k }}={{ $v }}\n")
+	fmt.Fprintf(b, "        {{- end -}}\n")
+	fmt.Fprintf(b, "        {{- end }}\n")
+	fmt.Fprintf(b, "        EOH\n")
+	fmt.Fprintf(b, "        destination = %s\n", hclQuote(dest))
+	fmt.Fprintf(b, "        env         = true\n")
+	fmt.Fprintf(b, "      }\n")
 }
 
 func minInt(a, b int) int {

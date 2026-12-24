@@ -31,10 +31,15 @@ type CLI struct {
 
 // BaseArgs returns common OpenSSH CLI arguments for this target.
 func BaseArgs(t config.SSHTarget) []string {
+	strictMode := "accept-new"
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("UN_SSH_STRICT_HOSTKEY")), "yes") ||
+		strings.TrimSpace(os.Getenv("UN_SSH_STRICT_HOSTKEY")) == "1" {
+		strictMode = "yes"
+	}
 	args := []string{
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10",
-		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "StrictHostKeyChecking=" + strictMode,
 	}
 	if t.Port > 0 {
 		args = append(args, "-p", strconv.Itoa(t.Port))

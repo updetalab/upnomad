@@ -1,11 +1,13 @@
 package nomad
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/nomad/api"
 )
@@ -33,6 +35,68 @@ func DeployJob(client *api.Client, job *api.Job, modifyIndex uint64) (*api.JobRe
 		return nil, fmt.Errorf("register job: %w", err)
 	}
 	return resp, nil
+}
+
+// UpsertJobSecrets stores runtime secret items in Nomad Variables (`nomad/jobs/<job>`).
+func UpsertJobSecrets(client *api.Client, varPath string, items map[string]string) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if _, _, err := client.Variables().Create(&api.Variable{
+		Path:  varPath,
+		Items: api.VariableItems(items),
+	}, nil); err != nil {
+		return fmt.Errorf("upsert Nomad Variable %q: %w", varPath, err)
+	}
+	return nil
+}
+
+// WaitForDeployment polls a Nomad evaluation and its resulting deployment until healthy or terminal failure.
+func WaitForDeployment(ctx context.Context, client *api.Client, evalID string, pollInterval time.Duration) (string, error) {
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+	var deploymentID string
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		if deploymentID == "" && strings.TrimSpace(evalID) != "" {
+			ev, _, err := client.Evaluations().Info(evalID, nil)
+			if err != nil {
+				return "", fmt.Errorf("query evaluation %s: %w", shortAllocID(evalID), err)
+			}
+			if len(ev.FailedTGAllocs) > 0 {
+				return "", fmt.Errorf("evaluation %s failed to place task groups (check `un inspect` / worker resources)", shortAllocID(evalID))
+			}
+			if ev.DeploymentID != "" {
+				deploymentID = ev.DeploymentID
+			} else if ev.Status == "complete" {
+				return "", nil
+			} else if ev.Status == "failed" || ev.Status == "cancelled" {
+				return "", fmt.Errorf("evaluation %s ended with status %s: %s", shortAllocID(evalID), ev.Status, ev.StatusDescription)
+			}
+		}
+
+		if deploymentID != "" {
+			dep, _, err := client.Deployments().Info(deploymentID, nil)
+			if err != nil {
+				return deploymentID, fmt.Errorf("query deployment %s: %w", shortAllocID(deploymentID), err)
+			}
+			switch dep.Status {
+			case "successful":
+				return deploymentID, nil
+			case "failed", "cancelled":
+				return deploymentID, fmt.Errorf("deployment %s %s: %s", shortAllocID(deploymentID), dep.Status, dep.StatusDescription)
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return deploymentID, fmt.Errorf("timed out or interrupted waiting for deployment: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 // FormatPlanSummary renders a concise, human-readable summary of a Nomad JobPlanResponse.

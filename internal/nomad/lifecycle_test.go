@@ -1,11 +1,13 @@
 package nomad
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/nomad/api"
 )
@@ -174,5 +176,55 @@ func TestJobLifecycleAndCaddyHelpers(t *testing.T) {
 
 	if evalID, err := StopJob(client, "web-api", true); err != nil || !stoppedPurge || evalID != "eval-stop-999" {
 		t.Fatalf("unexpected stop result: eval=%q purge=%t err=%v", evalID, stoppedPurge, err)
+	}
+}
+
+func TestUpsertJobSecretsAndWaitForDeployment(t *testing.T) {
+	var (
+		savedVarPath  string
+		savedVarItems map[string]string
+		depPolls      int
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/var/nomad/jobs/api", func(w http.ResponseWriter, r *http.Request) {
+		var body api.Variable
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		savedVarPath = body.Path
+		savedVarItems = map[string]string(body.Items)
+		_ = json.NewEncoder(w).Encode(&body)
+	})
+	mux.HandleFunc("/v1/evaluation/eval-123", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(&api.Evaluation{
+			ID:           "eval-123",
+			Status:       "complete",
+			DeploymentID: "dep-456",
+		})
+	})
+	mux.HandleFunc("/v1/deployment/dep-456", func(w http.ResponseWriter, _ *http.Request) {
+		depPolls++
+		st := "running"
+		if depPolls >= 2 {
+			st = "successful"
+		}
+		_ = json.NewEncoder(w).Encode(&api.Deployment{
+			ID:     "dep-456",
+			Status: st,
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := newTestNomadClient(t, srv.URL)
+
+	if err := UpsertJobSecrets(client, "nomad/jobs/api", map[string]string{"TOKEN": "s3cr3t"}); err != nil {
+		t.Fatal(err)
+	}
+	if savedVarPath != "nomad/jobs/api" || savedVarItems["TOKEN"] != "s3cr3t" {
+		t.Fatalf("unexpected saved Nomad Variable: path=%q items=%+v", savedVarPath, savedVarItems)
+	}
+
+	depID, err := WaitForDeployment(context.Background(), client, "eval-123", 10*time.Millisecond)
+	if err != nil || depID != "dep-456" || depPolls < 2 {
+		t.Fatalf("unexpected WaitForDeployment: dep=%q polls=%d err=%v", depID, depPolls, err)
 	}
 }

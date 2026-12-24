@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -181,5 +182,28 @@ func TestVMStoreLegacyMigrationAndMultiRole(t *testing.T) {
 	}
 	if got := st.FindBySSHEndpoint("217.217.46.171", 20250, ""); got == nil || got.Name != "dua" {
 		t.Fatalf("expected FindBySSHEndpoint to find dua, got %+v", got)
+	}
+}
+
+func TestWriteFileAtomicLockedConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.yaml")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			payload := []byte("worker: " + string(rune('a'+id)) + "\n")
+			if err := WriteFileAtomicLocked(path, payload, 0o600); err != nil {
+				t.Errorf("concurrent write %d failed: %v", id, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.HasPrefix(string(raw), "worker: ") {
+		t.Fatalf("unexpected atomic locked file contents: %q err=%v", string(raw), err)
 	}
 }

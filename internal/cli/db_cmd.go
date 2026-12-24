@@ -183,6 +183,7 @@ func newDBInitNodeCmd(rootOpts *rootOptions) *cobra.Command {
 		fromBWS       bool
 		bwsProjectID  string
 		setDefault    bool
+		enableTLS     bool
 		copyID        bool
 		dryRun        bool
 		yes           bool
@@ -289,6 +290,7 @@ func newDBInitNodeCmd(rootOpts *rootOptions) *cobra.Command {
 				S3SecretKey:      s3SecretKey,
 				S3Region:         s3Region,
 				SetDefault:       setDefault,
+				EnableTLS:        enableTLS,
 				DryRun:           dryRun,
 				OnStep:           onStep,
 			})
@@ -337,6 +339,7 @@ func newDBInitNodeCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&fromBWS, "from-bws", false, "Load TS_AUTHKEY and S3_* from Bitwarden Secrets (`bws`)")
 	cmd.Flags().StringVar(&bwsProjectID, "bws-project-id", "", "BWS project UUID (default: env BWS_PROJECT_ID)")
 	cmd.Flags().BoolVar(&setDefault, "default", false, "Set as default DB host")
+	cmd.Flags().BoolVar(&enableTLS, "tls", false, "Generate TLS server cert and require SSL (`sslmode=require`) on Postgres :5432")
 	cmd.Flags().BoolVar(&copyID, "copy-id", false, "Automatically copy matching .pub key via SSH password if needed")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print rendered docker-compose.yml without modifying the VPS")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip interactive confirmation")
@@ -627,7 +630,11 @@ func newDBDSNCmd(rootOpts *rootOptions) *cobra.Command {
 					dsn = db.ReplaceDSNPort(dsn, port)
 				}
 			default:
-				dsn = fmt.Sprintf("postgresql://%s:<PASSWORD>@%s:%d/%s?sslmode=disable", userName, host.EffectiveDataHost(), port, dbName)
+				sslMode := "disable"
+				if host.TLS {
+					sslMode = "require"
+				}
+				dsn = fmt.Sprintf("postgresql://%s:<PASSWORD>@%s:%d/%s?sslmode=%s", userName, host.EffectiveDataHost(), port, dbName, sslMode)
 			}
 
 			out := mustOut(cmd)

@@ -187,3 +187,43 @@ func TestScaffoldYAMLInheritsContext(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumesAndNomadVarTemplateCompilation(t *testing.T) {
+	m := &Manifest{
+		Name:        "stateful-api",
+		Image:       "ghcr.io/updetalab/api:v2",
+		SecretsMode: "nomad-var",
+		Volumes: []VolumeSpec{
+			{Name: "uploads", Source: "halalsyst-uploads", Type: "host", Destination: "/app/uploads"},
+		},
+		Prestart: &PrestartSpec{Command: []string{"./migrate"}},
+		EnvVars:  map[string]string{"APP_ENV": "prod"},
+	}
+	m.ApplyDefaults()
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	env := EnvResolution{
+		Values:     map[string]string{"APP_ENV": "prod", "DB_PASSWORD": "ultra-secret-password"},
+		SecretKeys: map[string]bool{"DB_PASSWORD": true},
+	}
+
+	hcl := CompileHCL(m, env, true)
+	for _, want := range []string{
+		`volume "uploads"`,
+		`source    = "halalsyst-uploads"`,
+		`destination = "/app/uploads"`,
+		`nomadVar "nomad/jobs/stateful-api"`,
+		`destination = "secrets/app.env"`,
+		`destination = "secrets/prestart.env"`,
+		`"APP_ENV" = "prod"`,
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Fatalf("expected %q in HCL:\n%s", want, hcl)
+		}
+	}
+	if strings.Contains(hcl, "ultra-secret-password") {
+		t.Fatalf("nomad-var mode must NOT embed secret values in HCL:\n%s", hcl)
+	}
+}

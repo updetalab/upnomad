@@ -48,6 +48,7 @@ type ContextSpec struct {
 	TokenEnv    string     `yaml:"token_env,omitempty" json:"token_env,omitempty"`
 	ClusterDir   string     `yaml:"cluster_dir,omitempty" json:"cluster_dir,omitempty"`
 	MasterNode   string     `yaml:"master_node,omitempty" json:"master_node,omitempty"`
+	MasterPeers  []string   `yaml:"master_peers,omitempty" json:"master_peers,omitempty"`
 	MeshIP       string     `yaml:"mesh_ip,omitempty" json:"mesh_ip,omitempty"`
 	MeshMode     string     `yaml:"mesh_mode,omitempty" json:"mesh_mode,omitempty"`
 	LoginServer  string     `yaml:"login_server,omitempty" json:"login_server,omitempty"`
@@ -136,7 +137,7 @@ func SaveStore(st *Store) error {
 	if err != nil {
 		return fmt.Errorf("encode contexts YAML: %w", err)
 	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := WriteFileAtomicLocked(path, out, 0o600); err != nil {
 		return fmt.Errorf("write contexts file: %w", err)
 	}
 	return nil

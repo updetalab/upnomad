@@ -3,11 +3,13 @@ package db
 import (
 	"context"
 	"fmt"
+	"net"
 	"path"
 	"regexp"
 	"strings"
 
 	"github.com/updetalab/upnomad/internal/config"
+	"github.com/updetalab/upnomad/internal/pki"
 	"github.com/updetalab/upnomad/internal/provisioner"
 	"github.com/updetalab/upnomad/internal/sshx"
 )
@@ -43,6 +45,7 @@ type InitNodeOptions struct {
 	S3Region         string
 	S3Prefix         string
 	SetDefault       bool
+	EnableTLS        bool
 	DryRun           bool
 	OnStep           func(step, total int, label string)
 }
@@ -132,6 +135,7 @@ func InitNode(ctx context.Context, runner sshx.Runner, opts InitNodeOptions) (*I
 			DataDir:               opts.DataDir,
 			BaseDir:               opts.BaseDir,
 			PgBouncerAuthPassword: "<generated>",
+			EnableTLS:             opts.EnableTLS,
 		})
 		return &InitNodeResult{
 			HostName:      opts.HostName,
@@ -250,7 +254,36 @@ sudo install -d -m 700 %q %q
 		DataDir:               opts.DataDir,
 		BaseDir:               opts.BaseDir,
 		PgBouncerAuthPassword: pgBouncerPass,
+		EnableTLS:             opts.EnableTLS,
 	})
+	if opts.EnableTLS {
+		caPEM, caKey, err := pki.GenerateCA("upnomad-db-ca", 3650)
+		if err != nil {
+			return nil, fmt.Errorf("generate postgres TLS CA: %w", err)
+		}
+		var ips []net.IP
+		for _, cand := range []string{"127.0.0.1", bindIP, opts.Target.Host} {
+			if parsed := net.ParseIP(cand); parsed != nil {
+				ips = append(ips, parsed)
+			}
+		}
+		certPEM, keyPEM, err := pki.IssueLeaf(caPEM, caKey, pki.LeafSpec{
+			CommonName:  opts.HostName,
+			DNSNames:    []string{opts.HostName, "postgres", "localhost"},
+			IPAddresses: ips,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("issue postgres TLS cert: %w", err)
+		}
+		tlsDir := path.Join(opts.BaseDir, "tls")
+		if err := runner.Upload(ctx, path.Join(tlsDir, "server.crt"), "644", certPEM); err != nil {
+			return nil, err
+		}
+		if err := runner.Upload(ctx, path.Join(tlsDir, "server.key"), "600", keyPEM); err != nil {
+			return nil, err
+		}
+		_, _ = runner.Run(ctx, fmt.Sprintf("PG_UID=$(docker run --rm --entrypoint id %q -u postgres 2>/dev/null || echo 70); sudo chown \"${PG_UID}:${PG_UID}\" %q && sudo chmod 600 %q", pgImage, path.Join(tlsDir, "server.key"), path.Join(tlsDir, "server.key")))
+	}
 	if err := runner.Upload(ctx, path.Join(opts.BaseDir, "docker-compose.yml"), "644", []byte(compose)); err != nil {
 		return nil, err
 	}
@@ -311,6 +344,7 @@ sudo docker compose up -d --wait
 		Env:           opts.Env,
 		BaseDir:       opts.BaseDir,
 		DataDir:       opts.DataDir,
+		TLS:           opts.EnableTLS,
 	}
 	if opts.SetDefault || st.Default == "" {
 		st.Default = opts.HostName

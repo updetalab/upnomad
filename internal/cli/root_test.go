@@ -554,7 +554,13 @@ func TestV03V04V05CommandsHelpAndValidation(t *testing.T) {
 		want string
 	}{
 		{[]string{"master", "init", "--help"}, "--login-server"},
+		{[]string{"master", "init", "--help"}, "--servers"},
+		{[]string{"master", "join", "--help"}, "--servers"},
 		{[]string{"master", "preflight", "--help"}, "--wg-iface"},
+		{[]string{"worker", "add", "--help"}, "--volume"},
+		{[]string{"deploy", "--help"}, "--secrets-mode"},
+		{[]string{"deploy", "--help"}, "--wait-timeout"},
+		{[]string{"db", "init-node", "--help"}, "--tls"},
 		{[]string{"worker", "add", "--help"}, "--post-script"},
 		{[]string{"context", "create", "--help"}, "--machine-hook"},
 		{[]string{"doctor", "--help"}, "--cert-warn-days"},

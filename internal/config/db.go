@@ -27,6 +27,7 @@ type DbHostSpec struct {
 	Env           string    `yaml:"env,omitempty" json:"env,omitempty"`
 	BaseDir       string    `yaml:"base_dir,omitempty" json:"base_dir,omitempty"`
 	DataDir       string    `yaml:"data_dir,omitempty" json:"data_dir,omitempty"`
+	TLS           bool      `yaml:"tls,omitempty" json:"tls,omitempty"`
 }
 
 // EffectiveBaseDir returns BaseDir or the default `/opt/upnomad/postgres`.
@@ -120,7 +121,7 @@ func SaveDbStore(st *DbStore) error {
 	if err != nil {
 		return fmt.Errorf("encode db hosts YAML: %w", err)
 	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := WriteFileAtomicLocked(path, out, 0o600); err != nil {
 		return fmt.Errorf("write db hosts file: %w", err)
 	}
 	return nil

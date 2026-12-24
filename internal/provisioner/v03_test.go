@@ -101,3 +101,31 @@ func TestRunExternalHookFromFileAndInline(t *testing.T) {
 		t.Fatalf("expected inline hook to execute remotely, got: %v", runner.scripts)
 	}
 }
+
+func TestMasterJoinHAQuorumAndWorkerVolumes(t *testing.T) {
+	haHCL := RenderMasterConfig(MasterOptions{
+		ContextName:     "prod-ha",
+		NodeName:        "master-02",
+		Datacenter:      "prod",
+		BootstrapExpect: 3,
+		RetryJoin:       []string{"100.110.126.112:4648"},
+	}, "100.110.126.113", false)
+	for _, want := range []string{
+		`bootstrap_expect = 3`,
+		`retry_join = ["100.110.126.112:4648"]`,
+	} {
+		if !strings.Contains(haHCL, want) {
+			t.Fatalf("HA Master HCL missing %q:\n%s", want, haHCL)
+		}
+	}
+
+	workerHCL := RenderWorkerHCL(WorkerOptions{
+		MasterContext: &config.ContextSpec{Datacenter: "prod"},
+		NodeName:      "worker-storage",
+		Mesh:          "tailscale",
+		HostVolumes:   map[string]string{"uploads": "/opt/upnomad/volumes/uploads"},
+	}, "100.107.61.40", "100.110.126.112:4647")
+	if !strings.Contains(workerHCL, `host_volume "uploads"`) || !strings.Contains(workerHCL, `path      = "/opt/upnomad/volumes/uploads"`) {
+		t.Fatalf("Worker HCL missing host_volume block:\n%s", workerHCL)
+	}
+}

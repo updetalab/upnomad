@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/updetalab/upnomad/internal/config"
@@ -112,6 +116,9 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 		showSecretsFlag  bool
 		dryRunFlag       bool
 		yesFlag          bool
+		waitFlag         bool
+		waitTimeout      time.Duration
+		secretsModeFlag  string
 		bwsProjectIDFlag string
 	)
 
@@ -139,8 +146,11 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 			isRawHCL := strings.HasSuffix(lower, ".hcl") || strings.HasSuffix(lower, ".nomad")
 
 			var (
-				hcl        string
-				envSummary string
+				hcl          string
+				envSummary   string
+				varPath      string
+				secretValues map[string]string
+				useNomadVar  bool
 			)
 			if isRawHCL {
 				raw, err := os.ReadFile(manifestPath)
@@ -153,12 +163,22 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if cmd.Flags().Changed("secrets-mode") {
+					m.SecretsMode = strings.ToLower(strings.TrimSpace(secretsModeFlag))
+					if err := m.Validate(); err != nil {
+						return err
+					}
+				}
 				envRes, err := deploy.ResolveEnv(cmd.Context(), m, filepath.Dir(manifestPath), newBWSClient(), bwsProjectIDFlag)
 				if err != nil {
 					return err
 				}
+				_, secretValues = envRes.SplitEnv()
+				useNomadVar = m.SecretsMode == "nomad-var" && len(secretValues) > 0
+				varPath = m.NomadVarPath()
+
 				if envRes.FromEnvVars > 0 || envRes.FromEnvFile > 0 || envRes.FromBWS > 0 {
-					envSummary = fmt.Sprintf("Resolved env: %d env_vars, %d env_file, %d bws", envRes.FromEnvVars, envRes.FromEnvFile, envRes.FromBWS)
+					envSummary = fmt.Sprintf("Resolved env: %d env_vars, %d env_file, %d bws (mode=%s)", envRes.FromEnvVars, envRes.FromEnvFile, envRes.FromBWS, m.SecretsMode)
 				}
 				if renderOnlyFlag {
 					rendered := deploy.CompileHCL(m, envRes, showSecretsFlag)
@@ -190,6 +210,9 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 			if envSummary != "" {
 				_, _ = fmt.Fprintln(out, envSummary)
 			}
+			if useNomadVar {
+				_, _ = fmt.Fprintf(out, "Nomad Variable : %s (%d secret key(s))\n", varPath, len(secretValues))
+			}
 			_, _ = fmt.Fprint(out, nomad.FormatPlanSummary(job, plan))
 
 			if dryRunFlag {
@@ -209,13 +232,37 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 			}
 
+			if useNomadVar {
+				if err := nomad.UpsertJobSecrets(client, varPath, secretValues); err != nil {
+					return err
+				}
+			}
+
 			resp, err := nomad.DeployJob(client, job, plan.JobModifyIndex)
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(out, "\nDeployed job %q (eval=%s).\n", jobName, shortID(resp.EvalID))
+			_, _ = fmt.Fprintf(out, "\nSubmitted job %q (eval=%s).\n", jobName, shortID(resp.EvalID))
 			if strings.TrimSpace(resp.Warnings) != "" {
 				_, _ = fmt.Fprintf(out, "Warnings: %s\n", strings.TrimSpace(resp.Warnings))
+			}
+
+			if waitFlag {
+				wCtx, stopSig := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+				defer stopSig()
+				wCtx, cancelTimeout := context.WithTimeout(wCtx, waitTimeout)
+				defer cancelTimeout()
+
+				prog := newStepProgress(cmd.ErrOrStderr())
+				prog.Step(1, 1, fmt.Sprintf("Waiting for %s deployment to become healthy", jobName))
+				depID, wErr := nomad.WaitForDeployment(wCtx, client, resp.EvalID, 2*time.Second)
+				prog.Finish(wErr)
+				if wErr != nil {
+					return wErr
+				}
+				if depID != "" {
+					_, _ = fmt.Fprintf(out, "Deployment %s succeeded!\n", shortID(depID))
+				}
 			}
 			_, _ = fmt.Fprintf(out, "\nNext: un ps %s   |   un inspect %s   |   un logs %s -f\n", jobName, jobName, jobName)
 			return nil
@@ -226,6 +273,9 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&showSecretsFlag, "show-secrets", false, "Reveal .env and bws secret values in --render-only output")
 	cmd.Flags().BoolVar(&dryRunFlag, "dry-run", false, "Parse & run Nomad deployment plan without registering changes")
 	cmd.Flags().BoolVarP(&yesFlag, "yes", "y", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&waitFlag, "wait", true, "Wait for rolling deployment health checks to pass (`--wait=false` returns after submit)")
+	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 5*time.Minute, "Maximum time to wait for healthy deployment")
+	cmd.Flags().StringVar(&secretsModeFlag, "secrets-mode", "", "Override manifest secret storage mode (`env` | `nomad-var`)")
 	cmd.Flags().StringVar(&bwsProjectIDFlag, "bws-project-id", "", "Override Bitwarden Secrets Manager project UUID")
 	return cmd
 }

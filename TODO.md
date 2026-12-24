@@ -82,7 +82,19 @@ Goal: disaster recovery, state durability, and zero-friction cross-platform dist
 
 ---
 
-## Manual E2E Test Checklist (`v0.1` – `v0.5`)
+## Production Hardening *(Implemented — Ready for Live E2E)*
+Goal: close security, statefulness, HA, concurrency, and CI verification gaps for production workloads.
+
+- [x] **Concurrency & Strict SSH**: Advisory `flock` + atomic temp-file writes (`contexts.yaml`, `vms.yaml`, `db_hosts.yaml`, `tunnels.yaml`) and optional `UN_SSH_STRICT_HOSTKEY=yes`.
+- [x] **Persistent Volumes**: `volumes:` block (`host`/`csi`) in `un.yaml` + repeatable `--volume name=/host/path` on `un worker add` and `un master init --with-worker`.
+- [x] **Runtime Secrets Isolation (`nomad var` + `template`)**: `secrets_mode: nomad-var` / `--secrets-mode nomad-var` stores `.env` & `bws` secrets inside Nomad Variables (`nomad/jobs/<job>`) and injects them via `template` (`env = true`) so secret values stay out of job spec history.
+- [x] **Deployment Health Watcher (`--wait`)**: `un deploy` polls Nomad evaluation & rolling deployment until `successful` (or fails fast on placement errors / `auto_revert`).
+- [x] **Multi-Master HA Quorum**: `--servers <N>` (`bootstrap_expect`) on `un master init` + `un master join <target>` (`server_join.retry_join` & signed peer mTLS certs).
+- [x] **PostgreSQL TLS Hardening**: `un db init-node --tls` provisions TLS certs for Postgres (`ssl=on`), stores `tls: true` in `db_hosts.yaml`, and issues `sslmode=require` DSNs.
+
+---
+
+## Manual E2E Test Checklist (`v0.1` – Production Hardening)
 Track live validation on real VPSes separately from unit-tested implementation:
 
 ### 1. Provisioning & Preflight (`v0.3`)
