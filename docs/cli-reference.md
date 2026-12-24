@@ -23,6 +23,9 @@ un vm register worker01 ubuntu@203.0.113.11:20250 -i ~/.ssh/id_ed25519 --env sta
 un vm set master01 --env lab --region nat-lab
 un vm set master01 --clear-env --clear-region
 
+# Rename a saved VM alias in ~/.config/un/vms.yaml (does not change OS hostname)
+un vm rename dua db-stg
+
 # Re-probe registered VMs via SSH and sync ROLE / MESH_IP / ENV / REGION
 un vm sync [worker01]
 

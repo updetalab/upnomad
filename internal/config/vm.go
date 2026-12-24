@@ -274,6 +274,41 @@ func RemoveVM(name string) error {
 	return SaveVMStore(st)
 }
 
+// RenameVM renames a registered VM alias in vms.yaml without touching any remote VPS.
+func RenameVM(oldName, newName string) (*VMSpec, error) {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" || newName == "" {
+		return nil, fmt.Errorf("old and new VM names must not be empty")
+	}
+	if strings.ContainsAny(newName, " \t@:/") {
+		return nil, fmt.Errorf("invalid VM alias %q (cannot contain whitespace, '@', ':', or '/')", newName)
+	}
+	if oldName == newName {
+		return nil, fmt.Errorf("new VM name %q matches existing name", newName)
+	}
+
+	st, err := LoadVMStore()
+	if err != nil {
+		return nil, err
+	}
+	vm, ok := st.VMs[oldName]
+	if !ok || vm == nil {
+		return nil, fmt.Errorf("VM %q not found in ~/.config/un/vms.yaml (list with `un vm ls`)", oldName)
+	}
+	if _, exists := st.VMs[newName]; exists {
+		return nil, fmt.Errorf("VM alias %q already exists in ~/.config/un/vms.yaml", newName)
+	}
+
+	delete(st.VMs, oldName)
+	vm.Name = newName
+	st.VMs[newName] = vm
+	if err := SaveVMStore(st); err != nil {
+		return nil, err
+	}
+	return vm, nil
+}
+
 // ResolveSSHTarget resolves either a registered VM alias from vms.yaml or `[user@]host[:port]`,
 // inheriting SSH key from the active context (or ~/.ssh/id_ed25519 / id_rsa) when keyOverride is empty.
 func ResolveSSHTarget(rawOrAlias string, portOverride int, keyOverride string, activeCtx *ContextSpec) (SSHTarget, *VMSpec, error) {

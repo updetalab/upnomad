@@ -601,3 +601,35 @@ server {
 		t.Fatalf("unexpected Ansible master probe result: %+v", res)
 	}
 }
+
+func TestVMRenameCLI(t *testing.T) {
+	t.Setenv("UN_CONFIG_DIR", t.TempDir())
+	if err := config.UpsertVM(&config.VMSpec{
+		Name:   "dua",
+		Roles:  []string{"db"},
+		SSH:    config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
+		MeshIP: "100.107.61.39",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := runCLIForTest("vm", "rename", "dua"); err == nil || !strings.Contains(err.Error(), "<new_name>") {
+		t.Fatalf("expected missing <new_name> error, got: %v", err)
+	}
+
+	out, _, err := runCLIForTest("vm", "rename", "dua", "db-stg")
+	if err != nil || !strings.Contains(out, `Renamed VM alias "dua" -> "db-stg"`) {
+		t.Fatalf("`un vm rename` failed: %q err=%v", out, err)
+	}
+
+	st, err := config.LoadVMStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := st.VMs["dua"]; exists {
+		t.Fatalf("old alias 'dua' should be removed")
+	}
+	if st.VMs["db-stg"] == nil || !st.VMs["db-stg"].HasRole("db") || st.VMs["db-stg"].MeshIP != "100.107.61.39" {
+		t.Fatalf("renamed VM lost fields: %+v", st.VMs["db-stg"])
+	}
+}

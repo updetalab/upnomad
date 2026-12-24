@@ -93,7 +93,7 @@ func TestReadOnlyModeFiltersWriteTools(t *testing.T) {
 	if _, ok := tools["deploy_plan"]; !ok {
 		t.Fatalf("expected plan tool deploy_plan in read-only mode")
 	}
-	for _, blocked := range []string{"db_create", "db_dsn_sync_bws", "deploy_apply", "job_scale"} {
+	for _, blocked := range []string{"vm_rename", "db_create", "db_dsn_sync_bws", "deploy_apply", "job_scale"} {
 		if _, ok := tools[blocked]; ok {
 			t.Fatalf("write tool %q must not be exposed in read-only mode", blocked)
 		}
@@ -217,5 +217,20 @@ func TestMCPNomadStatusAndDeployPlan(t *testing.T) {
 	})
 	if planRes.IsError || !strings.Contains(firstText(t, planRes), `job \"demo\"`) {
 		t.Fatalf("unexpected MCP deploy_plan result: %s", firstText(t, planRes))
+	}
+
+	t.Setenv("UN_CONFIG_DIR", t.TempDir())
+	if err := config.UpsertVM(&config.VMSpec{
+		Name: "dua",
+		SSH:  config.SSHTarget{User: "ubuntu", Host: "217.217.46.171", Port: 20250},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	renRes := callMCPTool(t, srv, "vm_rename", map[string]any{
+		"old_name": "dua",
+		"new_name": "db-stg",
+	})
+	if renRes.IsError || !strings.Contains(firstText(t, renRes), `"new_name": "db-stg"`) {
+		t.Fatalf("unexpected MCP vm_rename result: %s", firstText(t, renRes))
 	}
 }

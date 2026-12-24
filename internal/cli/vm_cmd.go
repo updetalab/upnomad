@@ -21,6 +21,7 @@ func newVMCmd(rootOpts *rootOptions) *cobra.Command {
 		newVMRegisterCmd(rootOpts),
 		newVMLsCmd(),
 		newVMSetCmd(),
+		newVMRenameCmd(),
 		newVMSyncCmd(),
 		newVMRmCmd(),
 		newVMSSHCmd(rootOpts),
@@ -668,4 +669,24 @@ func newVMSetCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&clearEnv, "clear-env", false, "Remove ENV label")
 	cmd.Flags().BoolVar(&clearRegion, "clear-region", false, "Remove REGION label")
 	return cmd
+}
+
+func newVMRenameCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "rename <old_name> <new_name>",
+		Aliases: []string{"mv"},
+		Short:   "Rename a saved VM alias in ~/.config/un/vms.yaml (does not change OS hostname)",
+		Example: `  un vm rename dua db-stg`,
+		Args:    requireExactArgs(2, "un vm rename dua db-stg"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			oldName := strings.TrimSpace(args[0])
+			newName := strings.TrimSpace(args[1])
+			vm, err := config.RenameVM(oldName, newName)
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(mustOut(cmd), "Renamed VM alias %q -> %q (%s, roles=%s)\n", oldName, newName, vm.SSH.Destination(), vm.RoleSummary())
+			return nil
+		},
+	}
 }

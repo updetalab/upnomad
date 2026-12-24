@@ -227,6 +227,12 @@ func (s *Server) registerReadTools() {
 }
 
 func (s *Server) registerWriteTools() {
+	s.mcpServer.AddTool(mcp.NewTool("vm_rename",
+		mcp.WithDescription("Rename a registered VM alias inside ~/.config/un/vms.yaml (does not modify the remote VPS OS hostname)."),
+		mcp.WithString("old_name", mcp.Required(), mcp.Description("Existing VM alias in vms.yaml")),
+		mcp.WithString("new_name", mcp.Required(), mcp.Description("New VM alias")),
+	), s.handleVMRename)
+
 	s.mcpServer.AddTool(mcp.NewTool("db_create",
 		mcp.WithDescription("Create a PostgreSQL database and dedicated role on a registered DB host, optionally storing the PgBouncer/direct DSN directly into Bitwarden Secrets (bws)."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("Database name (also default role name)")),
@@ -331,6 +337,27 @@ func (s *Server) handleVMLs(_ context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		out = append(out, st.VMs[n])
 	}
 	return jsonResult(out), nil
+}
+
+func (s *Server) handleVMRename(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	oldName, err := req.RequireString("old_name")
+	if err != nil {
+		return errResult(err), nil
+	}
+	newName, err := req.RequireString("new_name")
+	if err != nil {
+		return errResult(err), nil
+	}
+	vm, err := config.RenameVM(oldName, newName)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(map[string]any{
+		"old_name": oldName,
+		"new_name": vm.Name,
+		"roles":    vm.Roles,
+		"ssh":      vm.SSH,
+	}), nil
 }
 
 func (s *Server) handleStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
