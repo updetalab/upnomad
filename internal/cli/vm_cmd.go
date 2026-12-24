@@ -85,7 +85,10 @@ func newVMRegisterCmd(rootOpts *rootOptions) *cobra.Command {
 			}()
 
 			prog.Step(1, 2, fmt.Sprintf("Verifying SSH/sudo access on %s", target.Destination()))
-			cli := &sshx.CLI{Target: target}
+			cli := &sshx.CLI{
+				Target:            target,
+				BeforeInteractive: func() { prog.Finish(nil) },
+			}
 			if err := cli.EnsureAccess(cmd.Context(), copyID, func(msg string) (bool, error) {
 				prog.Finish(nil)
 				return confirmPrompt(cmd, msg)

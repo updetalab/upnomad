@@ -27,6 +27,9 @@ type Runner interface {
 // CLI executes remote commands via the local `ssh` binary.
 type CLI struct {
 	Target config.SSHTarget
+	// BeforeInteractive, if set, is invoked right before spawning an interactive
+	// SSH session (e.g. password prompt or sudoers setup) so TTY spinners can stop.
+	BeforeInteractive func()
 }
 
 // BaseArgs returns common OpenSSH CLI arguments for this target.
@@ -131,6 +134,9 @@ func effectivePort(p int) int {
 
 // Interactive attaches local stdio to a remote SSH command (allocates TTY when stdin is a terminal).
 func (c *CLI) Interactive(ctx context.Context, remoteCmd string) error {
+	if c.BeforeInteractive != nil {
+		c.BeforeInteractive()
+	}
 	var args []string
 	if isTerminal(os.Stdin) {
 		args = append(args, "-t")
@@ -218,6 +224,12 @@ func (c *CLI) EnsureAccess(ctx context.Context, autoCopyID bool, promptFn func(s
 }
 
 func (c *CLI) copyPublicKey(ctx context.Context, pubData []byte) error {
+	if c.BeforeInteractive != nil {
+		c.BeforeInteractive()
+	}
+	if c.Target.KeyPath != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "Copying %s.pub to %s (enter SSH password if prompted)...\n", c.Target.KeyPath, c.Target.Destination())
+	}
 	args := []string{
 		"-o", "PubkeyAuthentication=no",
 		"-o", "IdentitiesOnly=yes",
