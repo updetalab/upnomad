@@ -1,0 +1,19 @@
+# upnomad (`un`)
+
+> Single Go CLI binary to bootstrap, inspect, deploy to, and operate HashiCorp Nomad clusters and dedicated PostgreSQL VPS hosts over automatic SSH mTLS tunnels and mesh networks (Tailscale, Headscale, WireGuard).
+
+## Core Documentation
+- [Agent Playbook (AGENTS.md)](AGENTS.md): Deterministic rules, JSON/dry-run conventions, `un.yaml` schema, and Go package layout for AI coding agents.
+- [Overview (README.md)](README.md): Architecture, quickstart workflows, and installation (`go install github.com/updetalab/upnomad/cmd/un@latest`).
+- [CLI Command Reference (docs/cli-reference.md)](docs/cli-reference.md): Complete flag and subcommand syntax for `vm`, `context`, `master`, `worker`, `machine`, `cluster`, `init`, `deploy`, `scale`, `restart`, `rollback`, `stop`, `ls`, `ps`, `inspect`, `logs`, `exec`, `ui`, `caddy`, `doctor`, `db`, `tunnel`, `backup`, and `restore`.
+- [Local Files & Remote State (docs/files-and-state.md)](docs/files-and-state.md): Schema locations under `~/.config/un/` and remote VPS directories (`/etc/nomad.d`, `/opt/upnomad`).
+- [Roadmap & E2E Checklist (TODO.md)](TODO.md): Implemented milestones (`v0.0.1`–`v0.5` + Production Hardening) and manual VPS test checklist.
+
+## Key Implementation Files
+- [CLI Entry & Root](cmd/un/main.go)
+- [Declarative Manifest & HCL2 Compiler](internal/deploy/deploy.go)
+- [Nomad API Filtering, Logs, Exec, Lifecycle & Doctor](internal/nomad/nomad.go)
+- [Cluster Provisioner, HA Master Join & Preflight](internal/provisioner/provisioner.go)
+- [Dedicated Postgres & PgBouncer Provisioner](internal/db/provision.go)
+- [Encrypted Raft/PKI/Volume Backup & Restore](internal/backup/backup.go)
+- [SSH Tunnel & Authenticated Web UI Proxy](internal/tunnel/ui_proxy.go)
