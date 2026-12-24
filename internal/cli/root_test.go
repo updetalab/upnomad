@@ -581,3 +581,21 @@ func TestV03V04V05CommandsHelpAndValidation(t *testing.T) {
 		t.Fatalf("expected missing <bundle> error on `un restore`, got: %v", err)
 	}
 }
+
+func TestParseVMProbeAnsibleHostnameFallback(t *testing.T) {
+	out := `TS_IP=100.118.26.45
+HOST_NAME=app-server
+NOMAD_ACTIVE=1
+---NOMAD_HCL_BEGIN---
+datacenter = "updeta"
+server {
+  enabled          = true # single server
+  bootstrap_expect = 1
+}
+---NOMAD_HCL_END---
+`
+	res := parseVMProbeOutput(out)
+	if len(res.Roles) != 1 || res.Roles[0] != "master" || res.NodeName != "app-server" || res.MeshIP != "100.118.26.45" {
+		t.Fatalf("unexpected Ansible master probe result: %+v", res)
+	}
+}

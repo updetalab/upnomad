@@ -361,11 +361,13 @@ type vmProbeResult struct {
 
 const vmProbeScript = `set +e
 ts_ip=$(tailscale ip -4 2>/dev/null | head -n1 || true)
+host_name=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)
 echo "TS_IP=${ts_ip}"
-if [ -f /etc/nomad.d/nomad.hcl ] && systemctl is-active --quiet nomad 2>/dev/null; then
+echo "HOST_NAME=${host_name}"
+if systemctl is-active --quiet nomad 2>/dev/null && (sudo -n test -f /etc/nomad.d/nomad.hcl 2>/dev/null || [ -f /etc/nomad.d/nomad.hcl ]); then
   echo "NOMAD_ACTIVE=1"
   echo "---NOMAD_HCL_BEGIN---"
-  cat /etc/nomad.d/nomad.hcl 2>/dev/null || true
+  sudo -n cat /etc/nomad.d/nomad.hcl 2>/dev/null || cat /etc/nomad.d/nomad.hcl 2>/dev/null || true
   echo ""
   echo "---NOMAD_HCL_END---"
 fi
@@ -390,6 +392,7 @@ func parseVMProbeOutput(out string) vmProbeResult {
 		nomadActive bool
 		pgActive    bool
 		inHCL       bool
+		hostName    string
 		hclLines    []string
 	)
 	for _, raw := range lines {
@@ -409,6 +412,8 @@ func parseVMProbeOutput(out string) vmProbeResult {
 			if strings.HasPrefix(ip, "100.") {
 				res.MeshIP = ip
 			}
+		case strings.HasPrefix(trimmed, "HOST_NAME="):
+			hostName = strings.TrimSpace(strings.TrimPrefix(trimmed, "HOST_NAME="))
 		case trimmed == "NOMAD_ACTIVE=1":
 			nomadActive = true
 		case trimmed == "PG_ACTIVE=1":
@@ -419,6 +424,9 @@ func parseVMProbeOutput(out string) vmProbeResult {
 	var detected []string
 	if nomadActive {
 		srv, cli, nodeName, env, reg := parseNomadHCLRole(strings.Join(hclLines, "\n"))
+		if nodeName == "" {
+			nodeName = hostName
+		}
 		res.NodeName = nodeName
 		res.Env = env
 		res.Region = reg
@@ -504,6 +512,9 @@ func parseNomadHCLRole(hcl string) (serverEnabled, clientEnabled bool, nodeName,
 }
 
 func isHCLEnabledTrue(line string) bool {
+	if idx := strings.IndexByte(line, '#'); idx >= 0 {
+		line = line[:idx]
+	}
 	parts := strings.SplitN(line, "=", 2)
 	if len(parts) != 2 {
 		return false
@@ -512,6 +523,9 @@ func isHCLEnabledTrue(line string) bool {
 }
 
 func parseHCLStringKV(line string) (string, string, bool) {
+	if idx := strings.IndexByte(line, '#'); idx >= 0 {
+		line = line[:idx]
+	}
 	parts := strings.SplitN(line, "=", 2)
 	if len(parts) != 2 {
 		return "", "", false
