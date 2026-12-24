@@ -100,7 +100,7 @@ un cluster destroy [--remove-vms] [-y]                     # uninstall Nomad on 
 
 ```bash
 un init [--name app] [--image img] [--port 80] [--domain app.example.com] [--file un.yaml] [--force]
-un deploy [un.yaml | job.hcl] [--render-only] [--show-secrets] [--dry-run] [--secrets-mode env|nomad-var] [--wait=true] [--wait-timeout 5m] [--bws-project-id UUID] [-y]
+un deploy [un.yaml | job.hcl] [--var-file vars.hcl] [--var key=val] [--render-only] [--show-secrets] [--dry-run] [--secrets-mode env|nomad-var] [--wait=true] [--wait-timeout 5m] [--bws-project-id UUID] [-y]
 un scale <job> <count> [--group <name>]
 un restart <job> [--alloc <id_or_prefix>] [--task <name>]
 un rollback <job> [--version N] [-y]

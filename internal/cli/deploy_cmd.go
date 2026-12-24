@@ -120,6 +120,8 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 		waitTimeout      time.Duration
 		secretsModeFlag  string
 		bwsProjectIDFlag string
+		varFileFlags     []string
+		varFlags         []string
 	)
 
 	cmd := &cobra.Command{
@@ -202,7 +204,25 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			defer sess.Close()
 
-			job, plan, err := nomad.PlanJobHCL(client, hcl)
+			var varsHCL strings.Builder
+			for _, vf := range varFileFlags {
+				rawVars, err := os.ReadFile(vf)
+				if err != nil {
+					return fmt.Errorf("read --var-file %s: %w", vf, err)
+				}
+				varsHCL.Write(rawVars)
+				varsHCL.WriteByte('\n')
+			}
+			for _, kv := range varFlags {
+				k, v, ok := strings.Cut(kv, "=")
+				k = strings.TrimSpace(k)
+				if !ok || k == "" {
+					return fmt.Errorf("invalid --var %q (expected KEY=VALUE)", kv)
+				}
+				fmt.Fprintf(&varsHCL, "%s = %s\n", k, strconv.Quote(v))
+			}
+
+			job, plan, err := nomad.PlanJobHCLWithVars(client, hcl, varsHCL.String())
 			if err != nil {
 				return err
 			}
@@ -277,6 +297,8 @@ func newDeployCmd(rootOpts *rootOptions) *cobra.Command {
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 5*time.Minute, "Maximum time to wait for healthy deployment")
 	cmd.Flags().StringVar(&secretsModeFlag, "secrets-mode", "", "Override manifest secret storage mode (`env` | `nomad-var`)")
 	cmd.Flags().StringVar(&bwsProjectIDFlag, "bws-project-id", "", "Override Bitwarden Secrets Manager project UUID")
+	cmd.Flags().StringArrayVar(&varFileFlags, "var-file", nil, "HCL2 variable file for .hcl/.nomad jobs (repeatable)")
+	cmd.Flags().StringArrayVar(&varFlags, "var", nil, "HCL2 variable override (`key=value`, repeatable)")
 	return cmd
 }
 

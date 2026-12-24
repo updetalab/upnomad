@@ -21,7 +21,12 @@ func TestJobLifecycleAndCaddyHelpers(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/jobs/parse", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/v1/jobs/parse", func(w http.ResponseWriter, r *http.Request) {
+		var req api.JobsParseRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Variables != "" && !strings.Contains(req.Variables, "image") {
+			t.Fatalf("expected Variables payload, got %q", req.Variables)
+		}
 		_ = json.NewEncoder(w).Encode(&api.Job{
 			ID:          strPtr("web-api"),
 			Name:        strPtr("web-api"),

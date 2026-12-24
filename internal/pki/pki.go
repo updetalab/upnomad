@@ -4,9 +4,11 @@ package pki
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -147,7 +149,7 @@ func SavePair(dir, baseName string, certPEM, keyPEM []byte) (string, string, err
 	return certPath, keyPath, nil
 }
 
-func parseCA(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+func parseCA(certPEM, keyPEM []byte) (*x509.Certificate, crypto.Signer, error) {
 	certBlock, _ := pem.Decode(certPEM)
 	if certBlock == nil {
 		return nil, nil, fmt.Errorf("invalid CA certificate PEM")
@@ -160,19 +162,23 @@ func parseCA(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey, erro
 	if keyBlock == nil {
 		return nil, nil, fmt.Errorf("invalid CA private key PEM")
 	}
-	keyAny, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
-	if err != nil {
-		ecKey, ecErr := x509.ParseECPrivateKey(keyBlock.Bytes)
-		if ecErr != nil {
-			return nil, nil, fmt.Errorf("parse CA private key: %w", err)
+	if keyAny, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err == nil {
+		switch k := keyAny.(type) {
+		case *ecdsa.PrivateKey:
+			return caCert, k, nil
+		case *rsa.PrivateKey:
+			return caCert, k, nil
+		default:
+			return nil, nil, fmt.Errorf("unsupported CA private key algorithm %T", keyAny)
 		}
+	}
+	if ecKey, err := x509.ParseECPrivateKey(keyBlock.Bytes); err == nil {
 		return caCert, ecKey, nil
 	}
-	ecKey, ok := keyAny.(*ecdsa.PrivateKey)
-	if !ok {
-		return nil, nil, fmt.Errorf("CA private key is not ECDSA")
+	if rsaKey, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes); err == nil {
+		return caCert, rsaKey, nil
 	}
-	return caCert, ecKey, nil
+	return nil, nil, fmt.Errorf("parse CA private key: unsupported PEM key format")
 }
 
 func encodeCertPEM(der []byte) []byte {

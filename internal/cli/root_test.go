@@ -559,6 +559,7 @@ func TestV03V04V05CommandsHelpAndValidation(t *testing.T) {
 		{[]string{"master", "preflight", "--help"}, "--wg-iface"},
 		{[]string{"worker", "add", "--help"}, "--volume"},
 		{[]string{"deploy", "--help"}, "--secrets-mode"},
+		{[]string{"deploy", "--help"}, "--var-file"},
 		{[]string{"deploy", "--help"}, "--wait-timeout"},
 		{[]string{"db", "init-node", "--help"}, "--tls"},
 		{[]string{"worker", "add", "--help"}, "--post-script"},

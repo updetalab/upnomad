@@ -14,7 +14,24 @@ import (
 
 // PlanJobHCL parses HCL2 server-side via Nomad and computes a deployment plan diff.
 func PlanJobHCL(client *api.Client, hcl string) (*api.Job, *api.JobPlanResponse, error) {
-	job, err := client.Jobs().ParseHCL(hcl, true)
+	return PlanJobHCLWithVars(client, hcl, "")
+}
+
+// PlanJobHCLWithVars parses HCL2 with optional HCL2 variable assignments and computes a plan diff.
+func PlanJobHCLWithVars(client *api.Client, hcl, varsHCL string) (*api.Job, *api.JobPlanResponse, error) {
+	var (
+		job *api.Job
+		err error
+	)
+	if strings.TrimSpace(varsHCL) != "" {
+		job, err = client.Jobs().ParseHCLOpts(&api.JobsParseRequest{
+			JobHCL:       hcl,
+			Variables:    varsHCL,
+			Canonicalize: true,
+		})
+	} else {
+		job, err = client.Jobs().ParseHCL(hcl, true)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse Nomad HCL: %w", err)
 	}

@@ -179,6 +179,9 @@ func RenderMasterConfig(opts MasterOptions, advertiseIP string, verifyHTTPSClien
 plugin "docker" {
   config {
     allow_privileged = false
+    volumes {
+      enabled = true
+    }
   }
 }
 `
@@ -316,6 +319,9 @@ client {
 plugin "docker" {
   config {
     allow_privileged = false
+    volumes {
+      enabled = true
+    }
   }
 }
 
