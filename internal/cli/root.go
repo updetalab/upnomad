@@ -12,8 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Version identifies the current upnomad release build.
-const Version = "v0.0.1"
+// Version identifies the current upnomad release build (overridable via -ldflags -X).
+var Version = "v0.6.1-dev"
 
 type rootOptions struct {
 	contextName string
